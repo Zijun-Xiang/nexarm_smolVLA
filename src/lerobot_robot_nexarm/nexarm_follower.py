@@ -1,0 +1,234 @@
+"""NexArm follower arm as a LeRobot robot, in SO-100 style units."""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import threading
+import time
+from functools import cached_property
+
+from lerobot.cameras import make_cameras_from_configs
+from lerobot.lerobot_types import RobotAction, RobotObservation
+from lerobot.motors import MotorCalibration
+from lerobot.robots import Robot
+from lerobot.utils.decorators import check_if_already_connected, check_if_not_connected
+
+from .config_nexarm_follower import NexArmFollowerConfig
+from .protocol import JOINT_NAMES, N_JOINTS, POS_MAX, POS_MIN, NexArmBus
+from .units import (
+    DEG_PER_COUNT,
+    EDGE_KEEPOUT,
+    GRIPPER_CLOSED_RAW,
+    GRIPPER_INDEX,
+    GRIPPER_OPEN_RAW,
+    ZERO_RAW,
+    GlitchFilter,
+    raw_to_units,
+    units_to_raw,
+)
+
+logger = logging.getLogger(__name__)
+
+CAUGHT_UP_COUNTS = 35  # ~3 degrees
+
+
+class NexArmFollower(Robot):
+    """Hiwonder NexArm follower. Observations and actions use ``<joint>.pos`` keys like the SO-100."""
+
+    config_class = NexArmFollowerConfig
+    name = "nexarm_follower"
+    supports_position_hold = True
+
+    def __init__(self, config: NexArmFollowerConfig):
+        super().__init__(config)
+        self.config = config
+        self.bus = NexArmBus(config.port, config.baudrate)
+        self.cameras = make_cameras_from_configs(config.cameras)
+        self._filter = GlitchFilter(reject_edges=True)
+        self._cmd: list[float] | None = None  # last commanded raw position
+        self._caught_up = False
+        self._last_send_t: float | None = None
+
+    @property
+    def _motors_ft(self) -> dict[str, type]:
+        return {f"{name}.pos": float for name in JOINT_NAMES}
+
+    @property
+    def _cameras_ft(self) -> dict[str, tuple]:
+        return {key: (cam.height, cam.width, 3) for key, cam in self.cameras.items()}
+
+    @cached_property
+    def observation_features(self) -> dict[str, type | tuple]:
+        return {**self._motors_ft, **self._cameras_ft}
+
+    @cached_property
+    def action_features(self) -> dict[str, type]:
+        return self._motors_ft
+
+    @property
+    def is_connected(self) -> bool:
+        return self.bus.is_connected and all(cam.is_connected for cam in self.cameras.values())
+
+    @property
+    def is_calibrated(self) -> bool:
+        return bool(self.calibration)
+
+    # ------------------------------------------------------------------ connection
+    def _stable_read(self) -> list[int]:
+        """Three readings that agree, before anything is commanded."""
+        reads: list[list[int]] = []
+        for _ in range(15):
+            with contextlib.suppress(TimeoutError):
+                p = self.bus.read_positions(retries=1)
+                if not any(self._filter.is_edge(v) for v in p):
+                    reads.append(p)
+                    last3 = reads[-3:]
+                    if len(last3) == 3 and all(
+                        abs(last3[i][j] - last3[2][j]) <= 25 for i in range(2) for j in range(N_JOINTS)
+                    ):
+                        return last3[2]
+            time.sleep(0.03)
+        raise ConnectionError(
+            f"The follower on {self.config.port} gave no stable position readings in bridge mode. "
+            "Is its 12 V supply switched on?"
+        )
+
+    @check_if_already_connected
+    def connect(self, calibrate: bool = True) -> None:
+        self.bus.connect()
+        if self.bus.firmware_version() is None:
+            self.bus.disconnect()
+            raise ConnectionError(
+                f"{self.config.port} does not answer like a NexArm follower board. "
+                "Check the port (the leader board does not answer the firmware request)."
+            )
+        self.bus.set_bridge_mode(True)
+        try:
+            hold = self._stable_read()
+        except Exception:
+            self.bus.set_bridge_mode(False)
+            self.bus.disconnect()
+            raise
+        if not self.calibration:
+            self._set_default_calibration()
+        self.configure()
+        # Hold exactly where the arm already is.
+        self.bus.write_positions(hold)
+        self.bus.set_torque(True)
+        self.bus.write_positions(hold)
+        self._filter.reset(hold)
+        self._cmd = [float(p) for p in hold]
+        self._caught_up = False
+        self._last_send_t = None
+        for cam in self.cameras.values():
+            cam.connect()
+        logger.info(f"{self} connected, holding {hold}.")
+
+    def configure(self) -> None:
+        self.bus.set_motion_params(self.config.motion_acc, self.config.motion_speed)
+        time.sleep(0.02)
+
+    # ------------------------------------------------------------------ calibration
+    def _set_default_calibration(self) -> None:
+        for i, name in enumerate(JOINT_NAMES):
+            lo, hi = POS_MIN + EDGE_KEEPOUT, POS_MAX - EDGE_KEEPOUT
+            if i == GRIPPER_INDEX:
+                lo, hi = sorted((GRIPPER_CLOSED_RAW, GRIPPER_OPEN_RAW))
+            self.calibration[name] = MotorCalibration(
+                id=i + 1, drive_mode=0, homing_offset=ZERO_RAW, range_min=lo, range_max=hi
+            )
+
+    def calibrate(self) -> None:
+        """Record the range each joint may be commanded to (raw counts) by moving the arm by hand.
+
+        The unit conversion itself is fixed (see units.py); this only narrows the allowed range.
+        """
+        input(
+            "\nThe follower will go limp. Hold the arm, then press ENTER. "
+            "Move every joint through the range you want to allow, then press ENTER again."
+        )
+        self.bus.set_torque(False)
+        lows = [POS_MAX] * N_JOINTS
+        highs = [POS_MIN] * N_JOINTS
+        done = threading.Event()
+        threading.Thread(target=lambda: (input(), done.set()), daemon=True).start()
+        last = None
+        while not done.is_set():
+            with contextlib.suppress(TimeoutError):
+                last = self._filter(self.bus.read_positions(retries=1))
+                lows = [min(a, b) for a, b in zip(lows, last, strict=True)]
+                highs = [max(a, b) for a, b in zip(highs, last, strict=True)]
+                print("  ".join(f"{n[:9]}:{lo}-{hi}" for n, lo, hi in zip(JOINT_NAMES, lows, highs, strict=True)), end="\r")
+            time.sleep(0.03)
+        if last is not None:
+            self.bus.write_positions(last)
+            self.bus.set_torque(True)
+            self._cmd = [float(p) for p in last]
+        for i, name in enumerate(JOINT_NAMES):
+            self.calibration[name] = MotorCalibration(
+                id=i + 1, drive_mode=0, homing_offset=ZERO_RAW, range_min=int(lows[i]), range_max=int(highs[i])
+            )
+        self._save_calibration()
+        print(f"\nCalibration saved to {self.calibration_fpath}")
+
+    # ------------------------------------------------------------------ control
+    def _read_raw(self) -> list[int]:
+        return self._filter(self.bus.read_positions())
+
+    @check_if_not_connected
+    def get_observation(self) -> RobotObservation:
+        units = raw_to_units(self._read_raw())
+        obs: RobotObservation = {f"{name}.pos": float(units[i]) for i, name in enumerate(JOINT_NAMES)}
+        for key, cam in self.cameras.items():
+            obs[key] = cam.read_latest()
+        return obs
+
+    @check_if_not_connected
+    def send_action(self, action: RobotAction) -> RobotAction:
+        """Move towards the given joint targets. Returns the command actually sent (rate limited)."""
+        assert self._cmd is not None
+        current_units = raw_to_units(self._cmd)
+        values = [float(action.get(f"{name}.pos", current_units[i])) for i, name in enumerate(JOINT_NAMES)]
+        target = units_to_raw(values)
+        for i, name in enumerate(JOINT_NAMES):
+            cal = self.calibration.get(name)
+            if cal is not None:
+                target[i] = max(cal.range_min, min(cal.range_max, target[i]))
+
+        now = time.perf_counter()
+        dt = 1 / 30 if self._last_send_t is None else max(0.005, min(0.1, now - self._last_send_t))
+        self._last_send_t = now
+        speed = self.config.max_speed_deg_s if self._caught_up else self.config.catch_up_speed_deg_s
+        step = speed / DEG_PER_COUNT * dt
+        self._cmd = [c + max(-step, min(step, t - c)) for c, t in zip(self._cmd, target, strict=True)]
+        if not self._caught_up and all(
+            abs(t - c) <= CAUGHT_UP_COUNTS for c, t in zip(self._cmd, target, strict=True)
+        ):
+            self._caught_up = True
+
+        self.bus.write_positions([int(round(c)) for c in self._cmd])
+        sent = raw_to_units(self._cmd)
+        return {f"{name}.pos": float(sent[i]) for i, name in enumerate(JOINT_NAMES)}
+
+    def hold(self) -> None:
+        """Stop where the arm is."""
+        with contextlib.suppress(Exception):
+            p = self._read_raw()
+            self.bus.write_positions(p)
+            self._cmd = [float(v) for v in p]
+
+    def disconnect(self) -> None:
+        for cam in self.cameras.values():
+            with contextlib.suppress(Exception):
+                cam.disconnect()
+        if self.bus.is_connected:
+            with contextlib.suppress(Exception):
+                self.hold()
+                if self.config.disable_torque_on_disconnect:
+                    time.sleep(0.4)
+                    self.bus.set_torque(False)
+            with contextlib.suppress(Exception):
+                self.bus.set_bridge_mode(False)
+            self.bus.disconnect()
+        logger.info(f"{self} disconnected.")
