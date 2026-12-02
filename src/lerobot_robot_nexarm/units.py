@@ -20,6 +20,7 @@ DEG_PER_COUNT = 360.0 / 4096.0
 
 # +1 keeps the servo's own direction, -1 flips it. Chosen so that each joint moves in the same
 # direction as the matching SO-100 joint for a positive change (see docs/joint_conventions.md).
+# Pan, lift, elbow and wrist_flex were checked on the arm with scripts/check_signs.py.
 JOINT_SIGN = {
     "shoulder_pan": 1,
     "shoulder_lift": -1,  # SO-100: positive = upper arm leans forward; the NexArm servo counts down
@@ -28,12 +29,28 @@ JOINT_SIGN = {
     "wrist_roll": 1,
 }
 
-# Follower gripper travel, as used by the vendor's leader->follower mapping.
-GRIPPER_CLOSED_RAW = 1195
-GRIPPER_OPEN_RAW = 2833
+# Follower gripper travel, as used by the vendor's leader->follower mapping. Checked with the
+# wrist camera: at 2833 the fingers touch, at 1195 they are fully apart. The leader's trigger
+# rests at "closed"; squeezing it opens the gripper.
+GRIPPER_CLOSED_RAW = 2833
+GRIPPER_OPEN_RAW = 1195
+GRIPPER_RAW_MIN, GRIPPER_RAW_MAX = sorted((GRIPPER_CLOSED_RAW, GRIPPER_OPEN_RAW))
 
 EDGE_KEEPOUT = 10  # never command closer than this to 0 / 4095
 GRIPPER_INDEX = N_JOINTS - 1
+
+# Raw range the follower really reaches, where it is narrower than the full turn. Measured by
+# teleoperation: the joint stops there while the leader keeps going. Targets are clamped to it so
+# that recorded actions are always poses the follower can take.
+FOLLOWER_RAW_LIMITS = {
+    "elbow_flex": (POS_MIN + EDGE_KEEPOUT, 2833),  # fully stretched
+    "wrist_roll": (683, 3413),  # +-120 deg; only the lower end was measured, the upper is its mirror
+    "gripper": (GRIPPER_RAW_MIN, GRIPPER_RAW_MAX),
+}
+
+
+def raw_limits(index: int) -> tuple[int, int]:
+    return FOLLOWER_RAW_LIMITS.get(JOINT_NAMES[index], (POS_MIN + EDGE_KEEPOUT, POS_MAX - EDGE_KEEPOUT))
 
 
 def raw_to_units(raw: Sequence[float]) -> list[float]:
@@ -52,10 +69,9 @@ def units_to_raw(values: Sequence[float]) -> list[float]:
     for i, name in enumerate(JOINT_NAMES):
         if i == GRIPPER_INDEX:
             raw = GRIPPER_CLOSED_RAW + values[i] / 100.0 * (GRIPPER_OPEN_RAW - GRIPPER_CLOSED_RAW)
-            lo, hi = sorted((GRIPPER_CLOSED_RAW, GRIPPER_OPEN_RAW))
         else:
             raw = ZERO_RAW + JOINT_SIGN[name] * values[i] / DEG_PER_COUNT
-            lo, hi = POS_MIN + EDGE_KEEPOUT, POS_MAX - EDGE_KEEPOUT
+        lo, hi = raw_limits(i)
         out.append(max(lo, min(hi, raw)))
     return out
 
@@ -66,6 +82,7 @@ def leader_to_follower_raw(leader_raw: Sequence[int], offsets: Sequence[int] = (
     The leader servos count turns, so a reading can be a multiple of 4096 off; it is folded
     into one turn first. Joint 2 is mounted mirrored and the gripper trigger is rescaled.
     ``offsets`` (follower counts) correct small assembly differences between the two arms.
+    The result is clamped to the range the follower reaches (``FOLLOWER_RAW_LIMITS``).
     """
     out = []
     for i, value in enumerate(leader_raw):
@@ -73,8 +90,9 @@ def leader_to_follower_raw(leader_raw: Sequence[int], offsets: Sequence[int] = (
         if i == 1:
             p = 4096 - p
         elif i == GRIPPER_INDEX:
-            p = max(GRIPPER_CLOSED_RAW, min(GRIPPER_OPEN_RAW, GRIPPER_OPEN_RAW + (p - 2048) * 4))
-        out.append(max(POS_MIN, min(POS_MAX, p + int(offsets[i]))))
+            p = 2833 + (p - 2048) * 4  # the limits clamp it to the gripper travel below
+        lo, hi = raw_limits(i)
+        out.append(max(lo, min(hi, p + int(offsets[i]))))
     return out
 
 

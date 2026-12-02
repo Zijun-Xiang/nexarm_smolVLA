@@ -40,14 +40,23 @@ def test_units_convention():
 def test_units_to_raw_is_clamped():
     raw = units.units_to_raw([1000, -1000, 0, 0, 0, 500])
     assert raw[0] == protocol.POS_MAX - units.EDGE_KEEPOUT or raw[0] == protocol.POS_MIN + units.EDGE_KEEPOUT
-    assert raw[5] == max(units.GRIPPER_OPEN_RAW, units.GRIPPER_CLOSED_RAW)
+    assert raw[5] == units.GRIPPER_OPEN_RAW
 
 
 def test_leader_mapping_matches_vendor():
     # joint 2 mirrored, gripper rescaled, multi-turn readings folded
     assert units.leader_to_follower_raw([2108, 2833, 2729, 3033, 1098, 2043]) == [2108, 1263, 2729, 3033, 1098, 2813]
     assert units.leader_to_follower_raw([1288, -335, 1579, 2761, 880, 1595])[1] == 4096 - (-335 % 4096)
-    assert units.leader_to_follower_raw([0, 0, 0, 0, 0, 0])[5] == units.GRIPPER_CLOSED_RAW
+    assert units.leader_to_follower_raw([0, 0, 0, 0, 0, 0])[5] == 1195
+
+
+def test_gripper_follows_the_so100_convention():
+    # 0 = closed (fingers touch at raw 2833), 100 = open (raw 1195); the leader's trigger rests closed
+    assert units.raw_to_units([2048] * 5 + [2833])[5] == pytest.approx(0)
+    assert units.raw_to_units([2048] * 5 + [1195])[5] == pytest.approx(100)
+    assert units.units_to_raw([0, 0, 0, 0, 0, 150])[5] == 1195
+    rest = units.leader_to_follower_raw([2048] * 6)
+    assert units.raw_to_units(rest)[5] == pytest.approx(0)
 
 
 def test_glitch_filter():
@@ -82,13 +91,33 @@ def test_stall_guard_stops_pushing_a_joint_that_does_not_move(monkeypatch):
     clock = [0.0]
     monkeypatch.setattr(nf.time, "perf_counter", lambda: clock[0])
     target = dict(zip([f"{n}.pos" for n in protocol.JOINT_NAMES], units.raw_to_units([2048, 1800, 2048, 2048, 2048, 2000])))
-    for _ in range(60):  # two seconds at 30 Hz, the joint never moves
+    for _ in range(60):  # two seconds at 30 Hz without reading the positions: nothing to judge by
         clock[0] += 1 / 30
+        robot._last_read_t = nf.time.monotonic() - 1.0
+        robot.send_action(target)
+    assert robot.stalled == [False] * 6
+    robot._cmd = [float(p) for p in positions]
+    for _ in range(60):  # two seconds at 30 Hz with fresh readings, the joint never moves
+        clock[0] += 1 / 30
+        robot._last_read_t = nf.time.monotonic()
         robot.send_action(target)
     assert robot.stalled == [False, True, False, False, False, False]
     assert sent[-1][1] == 2500  # the command went back to where the joint really is
     back = dict(target)
     back["shoulder_lift.pos"] = units.raw_to_units(positions)[1]
     clock[0] += 1 / 30
+    robot._last_read_t = nf.time.monotonic()
     robot.send_action(back)
     assert robot.stalled[1] is False
+
+
+def test_targets_stay_inside_the_range_the_follower_reaches():
+    roll = units.JOINT_NAMES.index("wrist_roll")
+    elbow = units.JOINT_NAMES.index("elbow_flex")
+    # leader wrist turned past the follower's -120 deg stop, elbow stretched past its stop
+    mapped = units.leader_to_follower_raw([2048, 2048, 3000, 2048, 300, 2048])
+    assert mapped[roll] == 683 and mapped[elbow] == 2833
+    assert round(units.raw_to_units(mapped)[roll]) == -120
+    raw = units.units_to_raw([0, 0, -90, 0, 170, 50])
+    assert raw[roll] == 3413 and raw[elbow] == 2833
+

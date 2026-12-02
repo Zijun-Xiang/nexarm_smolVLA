@@ -18,12 +18,10 @@ from .config_nexarm_follower import NexArmFollowerConfig
 from .protocol import JOINT_NAMES, N_JOINTS, POS_MAX, POS_MIN, NexArmBus
 from .units import (
     DEG_PER_COUNT,
-    EDGE_KEEPOUT,
-    GRIPPER_CLOSED_RAW,
     GRIPPER_INDEX,
-    GRIPPER_OPEN_RAW,
     ZERO_RAW,
     GlitchFilter,
+    raw_limits,
     raw_to_units,
     units_to_raw,
 )
@@ -35,6 +33,7 @@ MAX_READ_GAP_S = 1.0  # longer than this without a position reply is an error
 
 # Stall guard. A servo that pushes against something for a few seconds trips its own overload
 # protection and then stays limp until the arm is power-cycled, so pushing is stopped early.
+STALL_FRESH_S = 0.25  # the guard only trusts a position reading this recent
 STALL_ERR_COUNTS = 120  # command this far (~10 deg) from the measured position ...
 STALL_MOVE_COUNTS = 15  # ... while the joint moves less than this ...
 STALL_TIME_S = 1.0  # ... for this long: stop pushing
@@ -151,9 +150,7 @@ class NexArmFollower(Robot):
     # ------------------------------------------------------------------ calibration
     def _set_default_calibration(self) -> None:
         for i, name in enumerate(JOINT_NAMES):
-            lo, hi = POS_MIN + EDGE_KEEPOUT, POS_MAX - EDGE_KEEPOUT
-            if i == GRIPPER_INDEX:
-                lo, hi = sorted((GRIPPER_CLOSED_RAW, GRIPPER_OPEN_RAW))
+            lo, hi = raw_limits(i)
             self.calibration[name] = MotorCalibration(
                 id=i + 1, drive_mode=0, homing_offset=ZERO_RAW, range_min=lo, range_max=hi
             )
@@ -204,7 +201,12 @@ class NexArmFollower(Robot):
             if self.read_misses in (1, 10, 100):
                 logger.warning(f"{self}: position reply missed ({self.read_misses} so far), reusing the last one.")
             return list(self._filter.last)
-        self._last_read_t = time.monotonic()
+        now = time.monotonic()
+        if now - self._last_read_t > STALL_FRESH_S and not any(self._filter.is_edge(v) for v in raw):
+            # After a pause in reading the arm may really be somewhere else: the jump filter, which
+            # compares with the previous tick, would hold the old value back.
+            self._filter.reset(raw)
+        self._last_read_t = now
         return self._filter(raw)
 
     @check_if_not_connected
@@ -247,6 +249,10 @@ class NexArmFollower(Robot):
         """Stop pushing a joint that does not move (blocked, or its servo has gone limp)."""
         actual = self._filter.last
         if actual is None or self._cmd is None:
+            return
+        if time.monotonic() - self._last_read_t > STALL_FRESH_S:
+            # Nobody has read the positions lately (a caller that only sends): nothing to judge by.
+            self._stall_since = [None] * N_JOINTS
             return
         for j in range(GRIPPER_INDEX):  # not the gripper: it has to keep squeezing
             if self.stalled[j]:
