@@ -18,7 +18,7 @@ cells: list[tuple[str, str]] = [
     ("code", """from huggingface_hub import whoami
 
 HF_USER = whoami()["name"]
-DATASET = f"{HF_USER}/nexarm_stack_cubes"   # 录制并上传的数据集
+DATASET = f"{HF_USER}/nexarm_stack_cubes_trimmed"   # 去掉每条开头静止段后的数据集（原始数据是 nexarm_stack_cubes）
 STEPS = 20000
 BATCH = 64                                   # A100 用 64；L4/T4 改成 32 或 16
 SAVE_TO_DRIVE = True                         # 断线后可以续训
