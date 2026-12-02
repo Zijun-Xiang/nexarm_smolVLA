@@ -22,8 +22,8 @@ DEG_PER_COUNT = 360.0 / 4096.0
 # direction as the matching SO-100 joint for a positive change (see docs/joint_conventions.md).
 JOINT_SIGN = {
     "shoulder_pan": 1,
-    "shoulder_lift": 1,
-    "elbow_flex": 1,
+    "shoulder_lift": -1,  # SO-100: positive = upper arm leans forward; the NexArm servo counts down
+    "elbow_flex": -1,  # SO-100: positive = elbow folded; the NexArm servo counts down when folding
     "wrist_flex": 1,
     "wrist_roll": 1,
 }

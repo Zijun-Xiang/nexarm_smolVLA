@@ -99,7 +99,9 @@ class NexArmBus:
                 self._serial.close()
             self._serial = None
 
-    def _request(self, cmd: int, args: bytes = b"", expect: int | None = None) -> bytes | None:
+    def _request(
+        self, cmd: int, args: bytes = b"", expect: int | None = None, timeout: float | None = None
+    ) -> bytes | None:
         """Send one frame. With ``expect`` set, wait for a reply to that command and return its args."""
         if self._serial is None:
             raise ConnectionError(f"{self.port} is not open")
@@ -110,7 +112,7 @@ class NexArmBus:
             if expect is None:
                 return None
             buf = bytearray()
-            deadline = time.monotonic() + self.reply_timeout
+            deadline = time.monotonic() + (self.reply_timeout if timeout is None else timeout)
             while time.monotonic() < deadline:
                 n = self._serial.in_waiting
                 if n:
@@ -122,10 +124,10 @@ class NexArmBus:
                     time.sleep(0.0005)
             return None
 
-    def read_positions(self, retries: int = 3) -> list[int]:
+    def read_positions(self, retries: int = 3, timeout: float | None = None) -> list[int]:
         """Raw positions (0..4095) of the six servos."""
         for _ in range(retries):
-            args = self._request(CMD_READ_POS, expect=CMD_READ_POS)
+            args = self._request(CMD_READ_POS, expect=CMD_READ_POS, timeout=timeout)
             if args is not None and len(args) >= 2 * N_JOINTS:
                 return [struct.unpack_from("<h", args, 2 * i)[0] for i in range(N_JOINTS)]
             time.sleep(0.005)

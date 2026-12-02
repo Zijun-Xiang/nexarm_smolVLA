@@ -57,3 +57,38 @@ def test_glitch_filter():
     assert f([2010, 3000, 2000, 2000, 2000, 2000])[1] == 2000  # single jump is held back
     f([2010, 3000, 2000, 2000, 2000, 2000])
     assert f([2010, 3000, 2000, 2000, 2000, 2000])[1] == 3000  # confirmed on the third tick
+
+
+def _follower_with_fake_bus(positions):
+    from lerobot_robot_nexarm import NexArmFollower, NexArmFollowerConfig
+
+    robot = NexArmFollower(NexArmFollowerConfig(port="COM_FAKE", id="test_fake"))
+    sent = []
+    robot.bus.write_positions = sent.append
+    robot.bus.read_positions = lambda **_: list(positions)
+    robot._filter.reset(positions)
+    robot._cmd = [float(p) for p in positions]
+    robot._set_default_calibration()
+    robot._caught_up = True
+    return robot, sent
+
+
+def test_stall_guard_stops_pushing_a_joint_that_does_not_move(monkeypatch):
+    from lerobot_robot_nexarm import nexarm_follower as nf
+
+    positions = [2048, 2500, 2048, 2048, 2048, 2000]
+    robot, sent = _follower_with_fake_bus(positions)
+    monkeypatch.setattr(type(robot), "is_connected", property(lambda self: True))
+    clock = [0.0]
+    monkeypatch.setattr(nf.time, "perf_counter", lambda: clock[0])
+    target = dict(zip([f"{n}.pos" for n in protocol.JOINT_NAMES], units.raw_to_units([2048, 1800, 2048, 2048, 2048, 2000])))
+    for _ in range(60):  # two seconds at 30 Hz, the joint never moves
+        clock[0] += 1 / 30
+        robot.send_action(target)
+    assert robot.stalled == [False, True, False, False, False, False]
+    assert sent[-1][1] == 2500  # the command went back to where the joint really is
+    back = dict(target)
+    back["shoulder_lift.pos"] = units.raw_to_units(positions)[1]
+    clock[0] += 1 / 30
+    robot.send_action(back)
+    assert robot.stalled[1] is False

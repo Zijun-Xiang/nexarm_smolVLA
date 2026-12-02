@@ -31,6 +31,14 @@ from .units import (
 logger = logging.getLogger(__name__)
 
 CAUGHT_UP_COUNTS = 35  # ~3 degrees
+MAX_READ_GAP_S = 1.0  # longer than this without a position reply is an error
+
+# Stall guard. A servo that pushes against something for a few seconds trips its own overload
+# protection and then stays limp until the arm is power-cycled, so pushing is stopped early.
+STALL_ERR_COUNTS = 120  # command this far (~10 deg) from the measured position ...
+STALL_MOVE_COUNTS = 15  # ... while the joint moves less than this ...
+STALL_TIME_S = 1.0  # ... for this long: stop pushing
+STALL_REJOIN_COUNTS = 150  # the joint follows again once the target is back within this (~13 deg)
 
 
 class NexArmFollower(Robot):
@@ -49,6 +57,11 @@ class NexArmFollower(Robot):
         self._cmd: list[float] | None = None  # last commanded raw position
         self._caught_up = False
         self._last_send_t: float | None = None
+        self._last_read_t = 0.0
+        self.read_misses = 0
+        self._stall_since: list[float | None] = [None] * N_JOINTS
+        self._stall_ref = [0.0] * N_JOINTS
+        self.stalled = [False] * N_JOINTS
 
     @property
     def _motors_ft(self) -> dict[str, type]:
@@ -120,9 +133,13 @@ class NexArmFollower(Robot):
         self.bus.set_torque(True)
         self.bus.write_positions(hold)
         self._filter.reset(hold)
+        self._last_read_t = time.monotonic()
+        self.read_misses = 0
         self._cmd = [float(p) for p in hold]
         self._caught_up = False
         self._last_send_t = None
+        self._stall_since = [None] * N_JOINTS
+        self.stalled = [False] * N_JOINTS
         for cam in self.cameras.values():
             cam.connect()
         logger.info(f"{self} connected, holding {hold}.")
@@ -176,7 +193,19 @@ class NexArmFollower(Robot):
 
     # ------------------------------------------------------------------ control
     def _read_raw(self) -> list[int]:
-        return self._filter(self.bus.read_positions())
+        """Filtered raw positions. The board skips a reply now and then: a short gap is bridged with
+        the last reading so that one lost packet does not end a recording."""
+        try:
+            raw = self.bus.read_positions(retries=2, timeout=0.04)
+        except TimeoutError:
+            self.read_misses += 1
+            if self._filter.last is None or time.monotonic() - self._last_read_t > MAX_READ_GAP_S:
+                raise
+            if self.read_misses in (1, 10, 100):
+                logger.warning(f"{self}: position reply missed ({self.read_misses} so far), reusing the last one.")
+            return list(self._filter.last)
+        self._last_read_t = time.monotonic()
+        return self._filter(raw)
 
     @check_if_not_connected
     def get_observation(self) -> RobotObservation:
@@ -204,6 +233,7 @@ class NexArmFollower(Robot):
         speed = self.config.max_speed_deg_s if self._caught_up else self.config.catch_up_speed_deg_s
         step = speed / DEG_PER_COUNT * dt
         self._cmd = [c + max(-step, min(step, t - c)) for c, t in zip(self._cmd, target, strict=True)]
+        self._stall_guard(target, now)
         if not self._caught_up and all(
             abs(t - c) <= CAUGHT_UP_COUNTS for c, t in zip(self._cmd, target, strict=True)
         ):
@@ -212,6 +242,32 @@ class NexArmFollower(Robot):
         self.bus.write_positions([int(round(c)) for c in self._cmd])
         sent = raw_to_units(self._cmd)
         return {f"{name}.pos": float(sent[i]) for i, name in enumerate(JOINT_NAMES)}
+
+    def _stall_guard(self, target: list[float], now: float) -> None:
+        """Stop pushing a joint that does not move (blocked, or its servo has gone limp)."""
+        actual = self._filter.last
+        if actual is None or self._cmd is None:
+            return
+        for j in range(GRIPPER_INDEX):  # not the gripper: it has to keep squeezing
+            if self.stalled[j]:
+                if abs(target[j] - actual[j]) <= STALL_REJOIN_COUNTS:
+                    self.stalled[j] = False
+                    self._stall_since[j] = None
+                else:
+                    self._cmd[j] = float(actual[j])
+                continue
+            if abs(self._cmd[j] - actual[j]) <= STALL_ERR_COUNTS:
+                self._stall_since[j] = None
+            elif self._stall_since[j] is None or abs(actual[j] - self._stall_ref[j]) > STALL_MOVE_COUNTS:
+                self._stall_since[j] = now
+                self._stall_ref[j] = actual[j]
+            elif now - self._stall_since[j] > STALL_TIME_S:
+                self.stalled[j] = True
+                self._cmd[j] = float(actual[j])
+                logger.warning(
+                    f"{self}: {JOINT_NAMES[j]} is not following (blocked, or the servo is limp). Stopped pushing; "
+                    "it follows again when the leader comes back to it. A limp servo needs a power cycle."
+                )
 
     def hold(self) -> None:
         """Stop where the arm is."""
@@ -233,4 +289,4 @@ class NexArmFollower(Robot):
             with contextlib.suppress(Exception):
                 self.bus.set_bridge_mode(False)
             self.bus.disconnect()
-        logger.info(f"{self} disconnected.")
+        logger.info(f"{self} disconnected ({self.read_misses} position replies missed).")
