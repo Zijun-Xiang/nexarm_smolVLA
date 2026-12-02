@@ -1,8 +1,8 @@
-# Settings of this desk, shared by the launcher scripts. Edit here when a port or camera changes.
+﻿# Settings of this desk, shared by the launcher scripts. Edit here when a port or camera changes.
 $LeaderPort   = "COM20"
 $FollowerPort = "COM21"
-$TopCamera    = 3        # overhead webcam on the stand (OpenCV index)
-$WristCamera  = 1        # camera on the follower's wrist (OpenCV index)
+$TopCamera    = 0        # overhead webcam on the stand (OpenCV index)
+$WristCamera  = 2        # camera on the follower's wrist (OpenCV index)
 $Fps          = 30
 $Task         = "Stack the cubes on top of each other."
 $HfUser       = ""       # filled in by `hf auth whoami` when empty

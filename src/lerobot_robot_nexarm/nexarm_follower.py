@@ -97,11 +97,13 @@ class NexArmFollower(Robot):
     @check_if_already_connected
     def connect(self, calibrate: bool = True) -> None:
         self.bus.connect()
+        # A follower outside bridge mode answers the firmware request and no position request; the
+        # leader does the opposite. A follower that is still in bridge mode looks like a leader, so
+        # this can only warn.
         if self.bus.firmware_version() is None:
-            self.bus.disconnect()
-            raise ConnectionError(
-                f"{self.config.port} does not answer like a NexArm follower board. "
-                "Check the port (the leader board does not answer the firmware request)."
+            logger.warning(
+                f"{self.config.port} did not identify itself as a follower board (normal if it is still in "
+                "bridge mode). Make sure this is the follower's port and not the leader's."
             )
         self.bus.set_bridge_mode(True)
         try:
