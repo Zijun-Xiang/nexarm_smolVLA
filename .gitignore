@@ -9,3 +9,4 @@ wandb/
 *.log
 .ipynb_checkpoints/
 scratch/
+models/

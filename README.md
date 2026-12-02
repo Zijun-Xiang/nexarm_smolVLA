@@ -25,3 +25,9 @@ powershell -ExecutionPolicy Bypass -File scripts\setup_env.ps1
 - 收到第一个目标后，从臂以 30°/s 慢速滑到目标姿态，到位后才按正常速度跟随。
 - 所有指令都有速度上限（默认 240°/s），读数里的单帧跳变会被丢弃。
 - 程序结束时从臂保持当前姿态，不会掉下来。
+
+## 训练
+
+- Colab：打开 `notebooks/train_smolvla_colab.ipynb`（由 `scripts/build_notebook.py` 生成），依次运行。
+- 相机映射：`top → camera1`、`wrist → camera2`，与 `lerobot/svla_so100_pickplace` 等 SO-100 预训练数据一致，第三路留空（`--policy.empty_cameras=1`）。
+- Windows 上 `--policy.path=lerobot/smolvla_base` 会被当成本地路径而报错，需要先 `hf download lerobot/smolvla_base --local-dir models\smolvla_base` 再用本地路径。
