@@ -1,10 +1,12 @@
 # Run a trained policy on the follower arm. Ctrl+C stops it; the arm then holds its pose.
 #   scripts\rollout.ps1 -Policy <hf_user>/smolvla_nexarm_stack -Seconds 60
 #   -Rtc switches to real-time chunking (smoother with slow VLA inference)
+#   -Record <name> also saves what the policy saw and did to data\<name>, to analyse a run afterwards
 param(
     [Parameter(Mandatory = $true)][string]$Policy,
     [double]$Seconds = 60,
-    [switch]$Rtc
+    [switch]$Rtc,
+    [string]$Record = ""   # dataset name: also record cameras, states and actions to data\<name>
 )
 . "$PSScriptRoot\station.ps1"
 # On Windows lerobot turns "user/model" into a backslash path, so Hub models are downloaded first.
@@ -17,7 +19,13 @@ if (-not (Test-Path $Policy)) {
 # for Windows PowerShell 5, which is what the launchers start.
 $extra = @('--rename_map={\"observation.images.top\": \"observation.images.camera1\", \"observation.images.wrist\": \"observation.images.camera2\"}')
 if ($Rtc) { $extra += "--inference.type=rtc" }
+$strategy = "base"
+if ($Record) {
+    $strategy = "episodic"
+    $extra += @("--dataset.repo_id=local/$Record", "--dataset.root=$(Join-Path $Root "data\$Record")", "--dataset.single_task=$Task",
+                "--dataset.num_episodes=1", "--dataset.episode_time_s=$Seconds", "--dataset.push_to_hub=false")
+}
 Write-Host "Policy: $Policy   Task: $Task" -ForegroundColor Cyan
 Write-Host "Keep a hand near the power switch. Ctrl+C stops the policy." -ForegroundColor Yellow
-& "$Bin\lerobot-rollout.exe" --strategy.type=base "--policy.path=$Policy" @RobotArgs "--robot.cameras=$Cameras" `
+& "$Bin\lerobot-rollout.exe" "--strategy.type=$strategy" "--policy.path=$Policy" @RobotArgs "--robot.cameras=$Cameras" `
     "--task=$Task" "--duration=$Seconds" "--fps=$Fps" --device=cuda --display_data=true @extra
