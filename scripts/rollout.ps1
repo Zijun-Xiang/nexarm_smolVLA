@@ -13,7 +13,9 @@ if (-not (Test-Path $Policy)) {
     & "$Bin\hf.exe" download $Policy --local-dir $local | Out-Null
     $Policy = $local
 }
-$extra = @()
+# Same camera mapping as in training (top -> camera1, wrist -> camera2). The inner quotes are escaped
+# for Windows PowerShell 5, which is what the launchers start.
+$extra = @('--rename_map={\"observation.images.top\": \"observation.images.camera1\", \"observation.images.wrist\": \"observation.images.camera2\"}')
 if ($Rtc) { $extra += "--inference.type=rtc" }
 Write-Host "Policy: $Policy   Task: $Task" -ForegroundColor Cyan
 Write-Host "Keep a hand near the power switch. Ctrl+C stops the policy." -ForegroundColor Yellow

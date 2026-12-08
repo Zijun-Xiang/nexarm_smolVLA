@@ -1,11 +1,11 @@
 ﻿# Settings of this desk, shared by the launcher scripts. Edit here when a port or camera changes.
 $LeaderPort   = "COM20"
-$FollowerPort = "COM21"
+$FollowerPort = "COM22"
 # Cameras are found by a piece of their USB device path, because Windows renumbers them whenever
 # one is plugged in or out. `python scripts\find_cameras.py` lists the paths. The wrist id changes
 # when that camera moves to another USB socket.
 $TopCameraId   = "pid_9221"      # overhead webcam on the stand
-$WristCameraId = "a&2a08c1e1"    # camera on the follower's wrist
+$WristCameraId = "a&721b338"     # camera on the follower's wrist
 $TopCamera    = 0        # OpenCV index, used only when the id above is empty
 $WristCamera  = 2
 $Fps          = 30
