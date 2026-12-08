@@ -176,7 +176,8 @@ class Planner:
                 if not self._ask(f"pick cube {args['cube']} at {[round(v * 1000) for v in t.xy]} mm ({args.get('reason', '')})"):
                     return "The operator declined this action.", True
                 r = self.skills.pick(t)
-                self.obs = None  # numbers are stale once something moved
+                # The numbers of the latest look stay valid for place_on: the other cubes have not
+                # moved. (A new look renumbers them, and then its numbers count.)
                 return json.dumps({"ok": r.ok, "message": r.message, **r.data}), not r.ok
             if name == "place_on":
                 t = self._target(int(args["cube"]), args.get("description", ""), int(args.get("stack_height", 1)))
