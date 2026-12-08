@@ -54,6 +54,9 @@ class DetectParams:
     cube_min_area: int = 250
     cube_min_fill: float = 0.5  # blob area / its fitted rectangle: a cube or a stack is compact
     cube_max_area: int = 6000  # two or three touching cubes still count as one blob
+    # Picture of the scene without cubes (arm parked), taken at calibration. When given, a blob only
+    # counts if most of it differs from this picture: the mat border and the table never do.
+    background: np.ndarray | None = None
 
 
 def workspace_mask(shape: tuple[int, ...], p: DetectParams) -> np.ndarray:
@@ -79,6 +82,7 @@ def detect_cubes(img: np.ndarray, p: DetectParams | None = None) -> list[Cube]:
     bright = cv2.morphologyEx(bright, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     bright = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
     contours, _ = cv2.findContours(bright, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    changed = change_mask(img, p.background) if p.background is not None else None
     cubes: list[Cube] = []
     for c in contours:
         area = cv2.contourArea(c)
@@ -86,12 +90,14 @@ def detect_cubes(img: np.ndarray, p: DetectParams | None = None) -> list[Cube]:
             continue
         if area / max(cv2.minAreaRect(c)[1][0] * cv2.minAreaRect(c)[1][1], 1.0) < p.cube_min_fill:
             continue  # a thin edge or a streak (mat border, shadow edge), not a cube
+        blob = np.zeros(img.shape[:2], np.uint8)
+        cv2.drawContours(blob, [c], -1, 255, -1)
+        if changed is not None and cv2.mean(changed, mask=blob)[0] < 0.5 * 255:
+            continue  # part of the empty scene (mat border, table), not a cube
         m = cv2.moments(c)
         u, v = m["m10"] / m["m00"], m["m01"] / m["m00"]
         (cu, cv_), (w, h), ang = cv2.minAreaRect(c)
         box = cv2.boxPoints(((cu, cv_), (w, h), ang)).tolist()
-        blob = np.zeros(img.shape[:2], np.uint8)
-        cv2.drawContours(blob, [c], -1, 255, -1)
         # Colour: the median over the brightest half of the blob (the top face, not the sides).
         pix = hsv[blob > 0]
         top = pix[pix[:, 2] >= np.median(pix[:, 2])]
@@ -188,6 +194,10 @@ def annotate(img: np.ndarray, cubes: list[Cube], extra: list[tuple[float, float,
     return out
 
 
+# Mean pixel value of the top camera in the teleoperated demonstrations (data/nexarm_stack_cubes).
+DEMO_BRIGHTNESS = 161.0
+
+
 class Camera:
     """A camera read continuously in a background thread, so that `latest()` is always fresh."""
 
@@ -211,23 +221,38 @@ class Camera:
             raise RuntimeError(f"Camera {index} gave no picture")
         self.locked = self.lock_exposure() if lock_exposure else {}
 
-    def lock_exposure(self, warmup: float = 1.5) -> dict:
-        """Let auto exposure and white balance settle once, then freeze them.
+    def lock_exposure(self, warmup: float = 1.5, target_mean: float | None = DEMO_BRIGHTNESS) -> dict:
+        """Freeze exposure and white balance so the picture stops brightening and darkening.
 
-        With them left on, the picture brightens and darkens as the arm moves through the view,
-        and a picture-to-picture comparison sees the whole scene change. Returns the values it set
-        (empty if the camera driver ignores the request).
+        With auto exposure on, the picture changes as the arm moves through the view, and a
+        picture-to-picture comparison sees the whole scene change. With `target_mean`, the fixed
+        exposure is the one whose mean brightness is closest to it (by default that of the
+        teleoperated demonstrations, so recorded episodes look like the training data); otherwise
+        the value auto exposure settled on is kept. Returns what was set (empty if the driver
+        ignores the request).
         """
         time.sleep(warmup)
         exposure = self.cap.get(cv2.CAP_PROP_EXPOSURE)
         wb = self.cap.get(cv2.CAP_PROP_WB_TEMPERATURE)
-        done = {}
-        if self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25):  # DirectShow: 0.25 manual, 0.75 auto
-            self.cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
-            done["exposure"] = exposure
+        done: dict = {}
         if wb > 0 and self.cap.set(cv2.CAP_PROP_AUTO_WB, 0):
             self.cap.set(cv2.CAP_PROP_WB_TEMPERATURE, wb)
             done["white_balance"] = wb
+        if not self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25):  # DirectShow: 0.25 manual, 0.75 auto
+            return done
+        if target_mean is not None:
+            best = None
+            for e in range(-7, 0):  # DirectShow exposure steps: 2**e seconds
+                self.cap.set(cv2.CAP_PROP_EXPOSURE, e)
+                time.sleep(1.0)  # the sensor takes about a second to show the new exposure
+                err = abs(float(self.latest(settle=0.2).mean()) - target_mean)
+                if best is None or err < best[0]:
+                    best = (err, e)
+            exposure = best[1]
+        self.cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+        time.sleep(1.2)
+        done["exposure"] = exposure
+        done["brightness"] = round(float(self.latest(settle=0.2).mean()))
         return done
 
     def _run(self) -> None:

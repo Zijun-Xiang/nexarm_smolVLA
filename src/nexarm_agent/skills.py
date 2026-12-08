@@ -14,10 +14,11 @@ import time
 from dataclasses import dataclass, field
 from typing import Protocol
 
+import cv2
 import numpy as np
 
 from .arm import GRIPPER_OPEN, Arm, MotionError
-from .calibration import SceneCalibration
+from .calibration import SceneCalibration, background_path
 from .kinematics import Unreachable, inverse, roll_for_yaw
 from .perception import Camera, Cube, DetectParams, annotate, detect_cubes
 
@@ -67,6 +68,9 @@ class CodedSkills:
         self.wrist = wrist
         self.cal = cal
         self.detect = DetectParams(workspace=[tuple(p) for p in cal.workspace]) if cal.workspace else DetectParams()
+        bg = background_path()
+        if bg.exists():
+            self.detect.background = cv2.imread(str(bg))
         self.holding = False
         self.parked = False
 

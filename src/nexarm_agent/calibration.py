@@ -30,6 +30,11 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PATH = ROOT / "configs" / "scene_calibration.json"
 
 
+def background_path(calibration_path: Path = DEFAULT_PATH) -> Path:
+    """The picture of the empty scene (arm parked, no cubes) saved next to a calibration."""
+    return Path(calibration_path).with_name(Path(calibration_path).stem + "_background.png")
+
+
 @dataclass
 class Sample:
     u: float  # cube blob centre in the top image

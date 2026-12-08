@@ -25,7 +25,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from nexarm_agent.arm import GRIPPER_OPEN, Arm  # noqa: E402
-from nexarm_agent.calibration import DEFAULT_PATH, Sample, SceneCalibration  # noqa: E402
+from nexarm_agent.calibration import DEFAULT_PATH, Sample, SceneCalibration, background_path  # noqa: E402
 from nexarm_agent.kinematics import JOINTS, ArmGeometry, Unreachable, forward  # noqa: E402
 from nexarm_agent.perception import Cube, annotate, change_mask, cube_like, match_exposure  # noqa: E402
 from nexarm_agent.session import confirm_at_desk, open_camera  # noqa: E402
@@ -190,12 +190,12 @@ def main() -> None:
         arm.park()
     finally:
         arm.disconnect()
-    finish(cal, samples, Path(args.out), cam.latest())
+    finish(cal, samples, Path(args.out), cam.latest(), ref)
     cam.close()
 
 
-def finish(cal: SceneCalibration, samples: list, out: Path, img) -> None:
-    """Fit the calibration to the spots seen, save it and draw the result."""
+def finish(cal: SceneCalibration, samples: list, out: Path, img, background) -> None:
+    """Fit the calibration to the spots seen, save it (with the empty-scene picture) and draw the result."""
     if len(samples) < 4:
         raise SystemExit(f"Only {len(samples)} spots were seen by the camera: nothing saved.")
     report = cal.fit(samples)
@@ -203,6 +203,7 @@ def finish(cal: SceneCalibration, samples: list, out: Path, img) -> None:
     centre = hull.mean(axis=0)
     cal.workspace = [[int(v) for v in centre + 1.35 * (p - centre)] for p in hull]
     cal.save(out)
+    cv2.imwrite(str(background_path(out)), background)
     print("\nSaved", out)
     for k, v in report.items():
         print(f"  {k}: {v}")
@@ -236,7 +237,7 @@ def refit(args) -> None:
         samples.append(Sample(c.u, c.v, c.box, joints))
         show(annotate(img, [c]), f"spot {rec['spot']}: cube at pixel ({c.u:.0f}, {c.v:.0f})", f"spot{rec['spot']}")
         print(f"spot {rec['spot']}: cube at pixel ({c.u:.0f}, {c.v:.0f})")
-    finish(cal, samples, Path(args.out), ref)
+    finish(cal, samples, Path(args.out), ref, ref)
 
 if __name__ == "__main__":
     main()
