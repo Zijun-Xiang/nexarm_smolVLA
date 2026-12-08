@@ -12,6 +12,7 @@ dependencies = [
     "lerobot[core-scripts,smolvla,training]==0.7.0",
     "pyserial>=3.5",
     "pygrabber>=0.2; sys_platform == 'win32'",  # camera lookup by USB identity (scripts/find_cameras.py)
+    "anthropic>=0.80",  # the planner of the agentic route (src/nexarm_agent)
 ]
 
 [project.optional-dependencies]
