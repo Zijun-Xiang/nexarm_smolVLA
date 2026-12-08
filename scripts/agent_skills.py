@@ -53,8 +53,7 @@ def main() -> None:
                         t = obs.targets[c.id]
                         print(f"  {c.id}: {c.color:7s} x={t.xy[0] * 1000:4.0f} y={t.xy[1] * 1000:4.0f} mm  "
                               f"yaw {t.yaw:4.0f}  reachable {skills.reachable(t)}")
-                    cv2.imshow("look", obs.annotated)
-                    cv2.waitKey(500)
+                    print(f"  picture with the numbers: {OUT / 'manual_look.jpg'}")
                 elif cmd[0] in ("hover", "pick", "place"):
                     if obs is None:
                         print("look first")
@@ -85,7 +84,6 @@ def main() -> None:
                 print("  ?", e)
             except Exception as e:  # noqa: BLE001
                 print(f"  {type(e).__name__}: {e}")
-    cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":

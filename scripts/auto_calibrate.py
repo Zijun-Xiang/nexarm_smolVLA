@@ -53,9 +53,9 @@ def detect_new(img, ref, expect=None) -> list:
     """Cube-shaped blobs that are in `img` but not in the reference picture, best first.
 
     Exposure drift, shadows and glare are removed first (perception.change_mask). The moved gripper
-    and the towel can still change pixels, so a blob only counts when it is cube sized and square, and the candidates are ranked by how much
-    bluer the spot became (the calibration cube is the blue one). With `expect` (a predicted pixel),
-    candidates far from it are dropped and the nearest one wins.
+    and the towel can still change pixels, so a blob only counts when it is cube sized and square,
+    and the candidates are ranked by how much bluer the spot became (the calibration cube is the
+    blue one). With `expect` (a predicted pixel) the candidates near it come first, nearest first.
     """
     lab_u8 = cv2.cvtColor(cv2.GaussianBlur(img, (5, 5), 0), cv2.COLOR_BGR2LAB)
     lab0_u8 = cv2.cvtColor(cv2.GaussianBlur(match_exposure(ref, img), (5, 5), 0), cv2.COLOR_BGR2LAB)
@@ -72,13 +72,10 @@ def detect_new(img, ref, expect=None) -> list:
         blue_gain = cv2.mean(lab0_u8, mask=blob)[2] - cv2.mean(lab_u8, mask=blob)[2]
         m = cv2.moments(c)
         u, v = m["m10"] / m["m00"], m["m01"] / m["m00"]
+        key = (0.0, -blue_gain)
         if expect is not None:
             dist = float(np.hypot(u - expect[0], v - expect[1]))
-            if dist > 60:
-                continue
-            key = dist
-        else:
-            key = -blue_gain
+            key = (0.0, dist) if dist <= 60 else (1.0, -blue_gain)  # a bad guess must not hide the cube
         scored.append((key, u, v, area, rect))
     scored.sort(key=lambda t: t[0])
     return [Cube(i + 1, u, v, area, rect[2] % 90.0, "?", (0, 0, 0), cv2.boxPoints(rect).tolist())
@@ -86,10 +83,13 @@ def detect_new(img, ref, expect=None) -> list:
 
 
 def predict_pixel(samples, x, y):
-    """Where the cube should appear, from the spots seen so far (affine fit; None with fewer than 3)."""
+    """Where the cube should appear, from the spots seen so far (affine fit; None until it can tell)."""
     if len(samples) < 3:
         return None
     src = np.float32([[forward(s.joints, GEO).x, forward(s.joints, GEO).y] for s in samples])
+    # Points on one line (e.g. the first row of the grid) cannot predict anything off that line.
+    if np.linalg.svd(src - src.mean(axis=0), compute_uv=False)[-1] < 0.02:
+        return None
     dst = np.float32([[s.u, s.v] for s in samples])
     a, _ = cv2.estimateAffine2D(src, dst)
     if a is None:
@@ -115,11 +115,16 @@ def load_cube(arm: Arm, first: bool = False) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", required=True)
+    ap.add_argument("--port")
+    ap.add_argument("--refit", action="store_true", help="fit again from the last run's saved pictures")
     ap.add_argument("--top", default="pid_9221")
     ap.add_argument("--cube-size", type=float, default=0.025)
     ap.add_argument("--out", default=str(DEFAULT_PATH))
     args = ap.parse_args()
+    if args.refit:
+        return refit(args)
+    if not args.port:
+        ap.error("--port is needed (or --refit)")
 
     cam = open_camera(args.top)
     print("Take every cube off the mat except the one in the gripper.")
@@ -185,18 +190,23 @@ def main() -> None:
         arm.park()
     finally:
         arm.disconnect()
+    finish(cal, samples, Path(args.out), cam.latest())
+    cam.close()
+
+
+def finish(cal: SceneCalibration, samples: list, out: Path, img) -> None:
+    """Fit the calibration to the spots seen, save it and draw the result."""
     if len(samples) < 4:
-        cam.close()
         raise SystemExit(f"Only {len(samples)} spots were seen by the camera: nothing saved.")
     report = cal.fit(samples)
     hull = cv2.convexHull(np.float32([[s.u, s.v] for s in samples]))[:, 0]
     centre = hull.mean(axis=0)
     cal.workspace = [[int(v) for v in centre + 1.35 * (p - centre)] for p in hull]
-    cal.save(Path(args.out))
-    print("\nSaved", args.out)
+    cal.save(out)
+    print("\nSaved", out)
     for k, v in report.items():
         print(f"  {k}: {v}")
-    img = cam.latest()
+    img = img.copy()
     cv2.polylines(img, [np.int32(cal.workspace)], True, (0, 160, 255), 2)
     for s in samples:
         q = forward(s.joints, cal.geo)
@@ -205,8 +215,28 @@ def main() -> None:
         cv2.line(img, (int(s.u), int(s.v)), (int(u2), int(v2)), (0, 0, 255), 2)
     show(img, "green: where the cube was seen, red: fit error, orange: work area", "result")
     print(f"Picture of the result: {VIEW_DIR / 'result.jpg'}")
-    cam.close()
 
+
+def refit(args) -> None:
+    """Redo the fit from the pictures and joint readings the last run saved (no arm, no camera)."""
+    ref = cv2.imread(str(VIEW_DIR / "reference_raw.png"))
+    cal = SceneCalibration()
+    cal.cube_size = args.cube_size
+    samples = []
+    for line in (VIEW_DIR / "samples.jsonl").read_text(encoding="utf-8").splitlines():
+        rec = json.loads(line)
+        img = cv2.imread(str(VIEW_DIR / f"spot{rec['spot']}_raw.png"))
+        joints = [rec["joints"][j] for j in JOINTS]
+        p = forward(joints, cal.geo)
+        found = detect_new(img, ref, predict_pixel(samples, p.x, p.y))
+        if not found:
+            print(f"spot {rec['spot']}: cube not found")
+            continue
+        c = found[0]
+        samples.append(Sample(c.u, c.v, c.box, joints))
+        show(annotate(img, [c]), f"spot {rec['spot']}: cube at pixel ({c.u:.0f}, {c.v:.0f})", f"spot{rec['spot']}")
+        print(f"spot {rec['spot']}: cube at pixel ({c.u:.0f}, {c.v:.0f})")
+    finish(cal, samples, Path(args.out), ref)
 
 if __name__ == "__main__":
     main()

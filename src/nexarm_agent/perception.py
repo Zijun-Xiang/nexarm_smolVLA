@@ -51,7 +51,8 @@ class DetectParams:
     cube_lighter: float = 28.0
     cube_chroma: float = 16.0
     background_px: int = 81  # window for the local background, about twice a cube stack
-    cube_min_area: int = 150
+    cube_min_area: int = 250
+    cube_min_fill: float = 0.5  # blob area / its fitted rectangle: a cube or a stack is compact
     cube_max_area: int = 6000  # two or three touching cubes still count as one blob
 
 
@@ -83,6 +84,8 @@ def detect_cubes(img: np.ndarray, p: DetectParams | None = None) -> list[Cube]:
         area = cv2.contourArea(c)
         if not p.cube_min_area <= area <= p.cube_max_area:
             continue
+        if area / max(cv2.minAreaRect(c)[1][0] * cv2.minAreaRect(c)[1][1], 1.0) < p.cube_min_fill:
+            continue  # a thin edge or a streak (mat border, shadow edge), not a cube
         m = cv2.moments(c)
         u, v = m["m10"] / m["m00"], m["m01"] / m["m00"]
         (cu, cv_), (w, h), ang = cv2.minAreaRect(c)
