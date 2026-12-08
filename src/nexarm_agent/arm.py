@@ -21,7 +21,7 @@ from collections.abc import Callable
 
 from lerobot_robot_nexarm import NexArmFollower, NexArmFollowerConfig
 
-from .kinematics import JOINTS, ArmGeometry, Unreachable, forward, inverse
+from .kinematics import JOINT_LIMITS, JOINTS, ArmGeometry, Unreachable, forward, inverse
 
 log = logging.getLogger(__name__)
 
@@ -75,10 +75,12 @@ class Arm:
 
     # ---------------------------------------------------------------- joint moves
     def move_joints(self, target: dict[str, float], speed: float = 40.0, settle: float = 0.4,
-                    tol: float = 4.0) -> dict[str, float]:
+                    tol: float = 4.0, check: tuple[str, ...] | None = None) -> dict[str, float]:
         """Smooth move to the joint target. ``speed`` is the peak speed of the joint that moves most."""
         start = dict(self.cmd)
-        target = {j: float(target.get(j, start[j])) for j in JOINTS}
+        # Targets inside the range the planner may use (a joint can rest outside it, e.g. a wrist
+        # roll turned past 120 degrees by hand; it is brought back in).
+        target = {j: min(max(float(target.get(j, start[j])), JOINT_LIMITS[j][0]), JOINT_LIMITS[j][1]) for j in JOINTS}
         span = max(abs(target[j] - start[j]) for j in JOINTS if j != "gripper")
         duration = max(0.4, 1.875 * span / speed)  # min-jerk peak speed is 1.875 x the average
         n = int(duration * FPS)
@@ -91,7 +93,7 @@ class Arm:
             state = self._tick(target)
             if _err(state, target) < tol and time.perf_counter() > t_end - 1.5:
                 break
-        worst = max((j for j in JOINTS if j != "gripper"), key=lambda j: abs(state[j] - target[j]))
+        worst = max(check or [j for j in JOINTS if j != "gripper"], key=lambda j: abs(state[j] - target[j]))
         if abs(state[worst] - target[worst]) > 3 * tol:
             raise MotionError(
                 f"{worst} did not reach its target ({state[worst]:.1f} vs {target[worst]:.1f}). "
@@ -180,7 +182,7 @@ class Arm:
         for delta in (-6.0, 0.0):
             tgt = {**start, "shoulder_lift": start["shoulder_lift"] + delta}
             try:
-                self.move_joints(tgt, speed=20, tol=2.5)
+                self.move_joints(tgt, speed=20, tol=2.5, check=("shoulder_lift",))
             except MotionError as e:
                 raise MotionError(
                     "shoulder_lift does not follow. Switch the follower's 12 V off for 5 s and on again, "
