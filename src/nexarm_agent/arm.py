@@ -173,8 +173,11 @@ class Arm:
         return state["gripper"]
 
     def grasp(self, squeeze: float = 8.0, speed: float = 60.0) -> tuple[bool, float]:
-        """Close until the fingers stop on something, then squeeze lightly. Returns (holding, opening)."""
-        speed *= self.speed_scale
+        """Close until the fingers stop on something, then squeeze lightly. Returns (holding, opening).
+
+        Always closes at the same gentle speed, also in fast mode: closing faster than the servo can
+        follow looks exactly like fingers stopped by a cube.
+        """
         tgt = dict(self.cmd)
         g = tgt["gripper"]
         state = self.read()
@@ -183,9 +186,12 @@ class Arm:
             g = max(0.0, g - speed / FPS)
             tgt["gripper"] = g
             state = self._tick(tgt)
-            if state["gripper"] - g > 12:  # the fingers no longer follow: they are on the cube
-                stopped_at = state["gripper"]
-                break
+            if state["gripper"] - g > 12:  # the fingers no longer follow: on the cube, or just late?
+                for _ in range(int(0.25 * FPS)):
+                    state = self._tick(tgt)
+                if state["gripper"] - g > 6:  # still held open: something is between the fingers
+                    stopped_at = state["gripper"]
+                    break
         if stopped_at is None:
             state = self.hold(0.3)
             return state["gripper"] > 6.0, state["gripper"]

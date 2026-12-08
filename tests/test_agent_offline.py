@@ -102,3 +102,33 @@ def test_pick_reports_a_miss(monkeypatch):
     r = skills.pick(Target("cube", xy=(0.16, 0.05), yaw=0.0))
     assert not r.ok
     assert not skills.holding
+
+
+class SlowGripper(FakeFollower):
+    """A gripper servo that moves at most 2.5 units per tick, so fast closing commands outrun it."""
+
+    def send_action(self, action):
+        before = self.q["gripper"]
+        super().send_action(action)
+        self.q["gripper"] = before + float(np.clip(self.q["gripper"] - before, -2.5, 2.5))
+        return action
+
+
+def test_fast_mode_does_not_mistake_a_slow_gripper_for_a_cube(monkeypatch):
+    fake = SlowGripper(cube_at=None)
+    fake.q["gripper"] = 90.0
+    arm = make_arm(monkeypatch, fake)
+    arm.cmd["gripper"] = 90.0
+    arm.fast(2.0)
+    holding, _ = arm.grasp()
+    assert not holding
+
+
+def test_fast_mode_still_feels_the_cube(monkeypatch):
+    cal = make_cal()
+    x, y = 0.18, 0.05
+    fake = SlowGripper(cube_at=(x, y), cube_width=60.0)
+    arm = make_arm(monkeypatch, fake)
+    arm.fast(2.0)
+    skills = CodedSkills(arm, None, cal)
+    assert skills.pick(Target("cube", xy=(x, y), yaw=0.0)).ok
