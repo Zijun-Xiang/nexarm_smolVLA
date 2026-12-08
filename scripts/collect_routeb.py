@@ -12,6 +12,7 @@ Failed episodes are thrown away. Ctrl+C stops after closing the dataset properly
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 import time
@@ -51,9 +52,10 @@ class TrackingSkills(CodedSkills):
 
 def free_spot(skills: CodedSkills, avoid: list, rng: np.random.Generator) -> tuple[float, float]:
     poly = np.float32(skills.cal.workspace) if skills.cal.workspace else None
-    for _ in range(200):
+    for i in range(600):
+        gap = MIN_GAP if i < 300 else 0.75 * MIN_GAP  # crowded: accept a little closer
         xy = (float(rng.uniform(*SPOT_X)), float(rng.uniform(*SPOT_Y)))
-        if any(np.hypot(xy[0] - a[0], xy[1] - a[1]) < MIN_GAP for a in avoid):
+        if any(np.hypot(xy[0] - a[0], xy[1] - a[1]) < gap for a in avoid):
             continue
         if poly is not None and cv2.pointPolygonTest(poly, tuple(map(float, skills.cal.xy_to_pixel(*xy))), False) < 0:
             continue
@@ -86,7 +88,7 @@ def reset(skills: TrackingSkills, rng) -> bool:
     if first is None:
         return False
     bottom = Target("the bottom cube", xy=stack.xy, yaw=stack.yaw, stack_height=1)
-    move_cube(skills, bottom, [first, stack.xy], rng)  # moving the bottom one too is a bonus
+    move_cube(skills, bottom, [first], rng)  # its own spot is free once it is lifted; a bonus anyway
     skills.home()
     return True
 
@@ -159,7 +161,17 @@ def main() -> None:
                                     "summary": result.get("summary", "")}, ensure_ascii=False) + "\n")
             if saved < args.episodes:
                 print("    resetting the scene (not recorded)")
-                if not reset(skills, rng):
+                try:
+                    ok_reset = reset(skills, rng)
+                except Exception as e:  # noqa: BLE001  (the person fixes the scene by hand then)
+                    print(f"    reset failed: {type(e).__name__}: {e}")
+                    ok_reset = False
+                if not ok_reset:
+                    if skills.holding and skills.last_place is not None:
+                        # Put the held cube down gently where the stack was (that spot is empty now
+                        # or holds the other cube, which the next check will notice).
+                        with contextlib.suppress(Exception):
+                            skills.place(Target("its old spot", xy=skills.last_place.xy, stack_height=0))
                     if skills.holding:
                         arm.set_gripper(GRIPPER_OPEN)
                         skills.holding = False
