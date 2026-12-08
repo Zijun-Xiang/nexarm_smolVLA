@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import unicodedata
 import logging
 from contextlib import contextmanager
 
@@ -61,5 +62,6 @@ def confirm_at_desk() -> None:
     print("\nThe follower is about to move. Are you at the desk, with a hand near its 12 V switch, and is no other "
           "program using the arm? Type y and Enter:", flush=True)
     ans = input("> ")
-    if ans.strip().lower() != "y":
+    # Also accept a full-width "ｙ" (typed with a Chinese input method on) and "yes" / "是".
+    if unicodedata.normalize("NFKC", ans).strip().lower() not in ("y", "yes", "是"):
         raise SystemExit("Not started.")
