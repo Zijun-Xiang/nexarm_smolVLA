@@ -1,6 +1,6 @@
 ﻿# Settings of this desk, shared by the launcher scripts. Edit here when a port or camera changes.
 $LeaderPort   = "COM20"
-$FollowerPort = "COM22"
+$FollowerPort = "COM18"
 # Cameras are found by a piece of their USB device path, because Windows renumbers them whenever
 # one is plugged in or out. `python scripts\find_cameras.py` lists the paths. The wrist id changes
 # when that camera moves to another USB socket.
