@@ -26,22 +26,47 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from nexarm_agent.arm import GRIPPER_OPEN, Arm  # noqa: E402
 from nexarm_agent.calibration import DEFAULT_PATH, Sample, SceneCalibration  # noqa: E402
 from nexarm_agent.kinematics import JOINTS, Unreachable, forward  # noqa: E402
-from nexarm_agent.perception import DetectParams, annotate, detect_cubes  # noqa: E402
+from nexarm_agent.perception import Cube, annotate  # noqa: E402
 from nexarm_agent.session import confirm_at_desk, open_camera  # noqa: E402
 
 # Where the demonstrations put the cubes (arm frame, metres): x forward, y to the arm's left.
 GRID = [(x, y) for x in (0.13, 0.19, 0.25) for y in (-0.04, 0.05, 0.14)]
 NOMINAL_Z = 0.0125  # grasp point over the mat when a 2.5 cm cube stands on it (from the demos)
 ROLL = -75.0  # wrist roll used for every spot (typical of the demonstrations)
-# Wide search area for the cube during calibration (the arm is parked out of it).
-SEARCH = [(140, 150), (520, 140), (580, 475), (90, 475)]
 
 
-def show(img, text):
+VIEW_DIR = Path(__file__).resolve().parents[1] / "outputs" / "autocal"
+
+
+def show(img, text, name="latest"):
+    """Save the view to outputs/autocal/<name>.jpg (this OpenCV build cannot open windows)."""
     view = img.copy()
     cv2.putText(view, text, (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-    cv2.imshow("auto calibration", view)
-    cv2.waitKey(1)
+    VIEW_DIR.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(VIEW_DIR / f"{name}.jpg"), view)
+    cv2.imwrite(str(VIEW_DIR / "latest.jpg"), view)
+
+
+def detect_new(img, ref) -> list:
+    """Cubes that are in `img` but not in the reference picture of the empty mat (same arm pose)."""
+    lab = cv2.cvtColor(cv2.GaussianBlur(img, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab0 = cv2.cvtColor(cv2.GaussianBlur(ref, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+    lighter = lab[..., 0] - lab0[..., 0] > 25
+    chroma = np.linalg.norm(lab[..., 1:] - lab0[..., 1:], axis=2) > 15
+    mask = (lighter | chroma).astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    found = []
+    for c in contours:
+        area = cv2.contourArea(c)
+        if not 150 <= area <= 5000:
+            continue
+        m = cv2.moments(c)
+        rect = cv2.minAreaRect(c)
+        found.append(Cube(len(found) + 1, m["m10"] / m["m00"], m["m01"] / m["m00"], area, rect[2] % 90.0, "?",
+                          (0, 0, 0), cv2.boxPoints(rect).tolist()))
+    return found
 
 
 def load_cube(arm: Arm, first: bool = False) -> None:
@@ -69,9 +94,7 @@ def main() -> None:
     args = ap.parse_args()
 
     cam = open_camera(args.top)
-    params = DetectParams(workspace=SEARCH)
-    cubes = detect_cubes(cam.latest(settle=0.3), params)
-    print(f"Cubes on the mat now: {len(cubes)} (take them all off; the arm brings its own)")
+    print("Take every cube off the mat except the one in the gripper.")
     confirm_at_desk()
     cal = SceneCalibration()
     cal.cube_size = args.cube_size
@@ -82,10 +105,8 @@ def main() -> None:
         arm.check_shoulder()
         load_cube(arm, first=True)
         arm.park()
-        leftovers = detect_cubes(cam.latest(settle=0.3), params)
-        if leftovers:
-            show(annotate(cam.latest(), leftovers), "Take these cubes off the mat, then Enter in the terminal")
-            input(f"\n>>> {len(leftovers)} cube(s) still on the mat: take them off, then press Enter: ")
+        ref = cam.latest(settle=0.5)  # the empty mat, arm parked
+        show(ref, "reference: empty mat", "reference")
         for i, (x, y) in enumerate(GRID, start=1):
             try:
                 above = arm.ik(x, y, NOMINAL_Z + 0.07, ROLL, arm.cmd["gripper"])
@@ -105,14 +126,14 @@ def main() -> None:
             arm.move_line((x, y, z + 0.07), ROLL, GRIPPER_OPEN, speed=0.04)
             arm.park()
             img = cam.latest(settle=0.4)
-            found = detect_cubes(img, params)
+            found = detect_new(img, ref)
             if len(found) != 1:
-                show(annotate(img, found), f"spot {i}: found {len(found)} cubes")
+                show(annotate(img, found), f"spot {i}: found {len(found)} cubes", f"spot{i}")
                 print(f"    the camera found {len(found)} cubes here; spot not used")
             else:
                 c = found[0]
                 samples.append(Sample(c.u, c.v, c.box, [release[j] for j in JOINTS]))
-                show(annotate(img, found), f"spot {i}: cube at pixel ({c.u:.0f}, {c.v:.0f})  [{len(samples)} points]")
+                show(annotate(img, found), f"spot {i}: cube at pixel ({c.u:.0f}, {c.v:.0f})  [{len(samples)} points]", f"spot{i}")
                 print(f"    cube seen at pixel ({c.u:.0f}, {c.v:.0f})")
             # Pick it up again from where it was released.
             p = forward(release, cal.geo)
@@ -146,9 +167,8 @@ def main() -> None:
         u2, v2 = cal.xy_to_pixel(q.x, q.y)
         cv2.circle(img, (int(s.u), int(s.v)), 5, (0, 255, 0), 2)
         cv2.line(img, (int(s.u), int(s.v)), (int(u2), int(v2)), (0, 0, 255), 2)
-    show(img, "green: where the cube was seen, red: fit error, orange: work area. Any key closes.")
-    cv2.waitKey(0)
-    cv2.destroyAllWindows()
+    show(img, "green: where the cube was seen, red: fit error, orange: work area", "result")
+    print(f"Picture of the result: {VIEW_DIR / 'result.jpg'}")
     cam.close()
 
 
