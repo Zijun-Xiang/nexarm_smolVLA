@@ -66,7 +66,7 @@ class EpisodeRecorder:
             "task": self.task,
         }
         for name, cam in self.cameras.items():
-            frame[f"observation.images.{name}"] = cv2.cvtColor(cam.latest(), cv2.COLOR_BGR2RGB)
+            frame[f"observation.images.{name}"] = cv2.cvtColor(cam.current(), cv2.COLOR_BGR2RGB)
         self.ds.add_frame(frame)
         self.frames += 1
 

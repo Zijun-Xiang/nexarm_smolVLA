@@ -209,6 +209,7 @@ class Camera:
         if not self.cap.isOpened():
             raise RuntimeError(f"Camera {index} did not open")
         self._frame: np.ndarray | None = None
+        self.gain = 1.0  # digital gain applied to every frame (see lock_exposure)
         self._t = 0.0
         self._lock = threading.Lock()
         self._stop = False
@@ -221,15 +222,18 @@ class Camera:
             raise RuntimeError(f"Camera {index} gave no picture")
         self.locked = self.lock_exposure() if lock_exposure else {}
 
+    # Longest exposure that still gives 30 frames a second (DirectShow steps: 2**e seconds).
+    LONGEST_EXPOSURE = -5
+
     def lock_exposure(self, warmup: float = 1.5, target_mean: float | None = DEMO_BRIGHTNESS) -> dict:
         """Freeze exposure and white balance so the picture stops brightening and darkening.
 
         With auto exposure on, the picture changes as the arm moves through the view, and a
-        picture-to-picture comparison sees the whole scene change. With `target_mean`, the fixed
-        exposure is the one whose mean brightness is closest to it (by default that of the
-        teleoperated demonstrations, so recorded episodes look like the training data); otherwise
-        the value auto exposure settled on is kept. Returns what was set (empty if the driver
-        ignores the request).
+        picture-to-picture comparison sees the whole scene change. With `target_mean` (by default
+        the brightness of the teleoperated demonstrations, so recorded episodes look like the
+        training data) the exposure is the longest one that keeps 30 frames a second, and what is
+        still missing is made up by a fixed digital gain. Longer exposures would be brighter but
+        slow the camera down (2**-2 s is only 4 frames a second). Returns what was set.
         """
         time.sleep(warmup)
         exposure = self.cap.get(cv2.CAP_PROP_EXPOSURE)
@@ -241,28 +245,35 @@ class Camera:
         if not self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25):  # DirectShow: 0.25 manual, 0.75 auto
             return done
         if target_mean is not None:
-            best = None
-            for e in range(-7, 0):  # DirectShow exposure steps: 2**e seconds
-                self.cap.set(cv2.CAP_PROP_EXPOSURE, e)
-                time.sleep(1.0)  # the sensor takes about a second to show the new exposure
-                err = abs(float(self.latest(settle=0.2).mean()) - target_mean)
-                if best is None or err < best[0]:
-                    best = (err, e)
-            exposure = best[1]
+            exposure = self.LONGEST_EXPOSURE
         self.cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
-        time.sleep(1.2)
+        time.sleep(1.2)  # the sensor takes about a second to show the new exposure
         done["exposure"] = exposure
-        done["brightness"] = round(float(self.latest(settle=0.2).mean()))
+        if target_mean is not None:
+            for _ in range(3):  # bright parts clip, so the gain is refined on the gained picture
+                time.sleep(0.15)
+                now = float(self.current().mean())
+                self.gain = float(np.clip(self.gain * target_mean / max(now, 1.0), 1.0, 4.0))
+            done["gain"] = round(self.gain, 2)
+        time.sleep(0.2)
+        done["brightness"] = round(float(self.latest(settle=0.1).mean()))
         return done
 
     def _run(self) -> None:
         while not self._stop:
             ok, frame = self.cap.read()
             if ok:
+                if self.gain != 1.0:
+                    frame = cv2.convertScaleAbs(frame, alpha=self.gain)
                 with self._lock:
                     self._frame, self._t = frame, time.time()
             else:
                 time.sleep(0.01)
+
+    def current(self) -> np.ndarray:
+        """The newest frame, without waiting for the next one (for recording at the control rate)."""
+        with self._lock:
+            return self._frame.copy()
 
     def latest(self, settle: float = 0.0) -> np.ndarray:
         """Newest frame; with ``settle`` wait until a frame taken at least that much later arrives."""
@@ -303,6 +314,9 @@ class ImageCamera:
             raise FileNotFoundError(path)
 
     def latest(self, settle: float = 0.0) -> np.ndarray:
+        return self.img.copy()
+
+    def current(self) -> np.ndarray:
         return self.img.copy()
 
     def close(self) -> None:
