@@ -98,6 +98,8 @@ powershell -ExecutionPolicy Bypass -File scripts\agent.ps1 collect -Episodes 70
 
 数据存在 `data\nexarm_stack_routeb`，每条的记录（用时、是否保存、Claude 的总结）在 `data\nexarm_stack_routeb_runs.jsonl`。中途按 Ctrl+C 可以停，已经保存的不会丢，再运行同一个命令会接着往后加。
 
+**三个方块叠一座塔：** 加 `-Cubes 3`，例如 `scripts\agent.ps1 collect -Episodes 25 -Fast 2 -Cubes 3`。垫子上放三个分开的方块；数据存到 `data\nexarm_stack3_routeb`，任务文字是 "Stack the three cubes on top of each other."。三个都叠上才保存。程序会记住机械臂自己叠的那一摞在哪、有几层：往上放第三个时用记下的位置和高度（从上往下看，高的一摞位置会偏，高度也看不出来），检测器漏掉这一摞时也会补上一个编号。复位时从最上面一层开始一个一个拿下来放开。
+
 两点要注意：
 - 顶部相机的曝光会锁在和 50 条演示差不多的亮度（演示白天录，画面偏亮），这样新旧数据看起来一致。腕部相机保持自动曝光，和演示一样。
 - 这些动作是代码生成的，比人手遥操作更规整：速度平滑、每次都竖直下降。训练时最好和原来的 50 条人手演示混在一起用。

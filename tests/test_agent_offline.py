@@ -19,6 +19,7 @@ class FakeFollower:
         self.cube_at = cube_at
         self.cube_width = cube_width
         self.touches = 0
+        self.cube_top = 0.04  # the fingers feel the cube below this height (raise it for a stack)
 
     def connect(self):
         pass
@@ -39,7 +40,7 @@ class FakeFollower:
         g = new["gripper"]
         here = forward(self.q)
         near_cube = self.cube_at is not None and np.hypot(here.x - self.cube_at[0], here.y - self.cube_at[1]) < 0.01 \
-            and here.z < 0.04
+            and here.z < self.cube_top
         if near_cube:
             g = max(g, self.cube_width)
         self.q["gripper"] = g

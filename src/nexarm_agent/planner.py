@@ -33,7 +33,8 @@ usually stacking cubes.
 You act only through tools:
 - look: a fresh picture of the mat from the top camera. Every cube the detector found has a yellow \
 number next to it. Cubes that touch each other or are stacked may share one number. Numbers change \
-from one look to the next, so always use the numbers of your latest look.
+from one look to the next, so always use the numbers of your latest look. A stack the arm built \
+itself is listed with cubes_in_stack (its height cannot be seen from above).
 - pick: grasp the cube with the given number and lift it. The arm can hold one cube at a time.
 - place_on: put the held cube on top of the cube or stack with the given number. Say how many cubes \
 that stack already has (1 for a single cube on the mat).
@@ -144,8 +145,11 @@ class Planner:
         for c in self.obs.cubes:
             t = self.obs.targets[c.id]
             reach = getattr(self.skills, "reachable", lambda _t: True)(t)
-            cubes.append({"number": c.id, "x_mm": round(t.xy[0] * 1000),
-                          "y_mm": round(t.xy[1] * 1000), "reachable": reach, "blob_area_px": round(c.area)})
+            cube = {"number": c.id, "x_mm": round(t.xy[0] * 1000),
+                    "y_mm": round(t.xy[1] * 1000), "reachable": reach, "blob_area_px": round(c.area)}
+            if t.stack_height > 1:  # a stack the arm built itself, so its height is known
+                cube["cubes_in_stack"] = t.stack_height
+            cubes.append(cube)
         content = [
             {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": _jpeg_b64(self.obs.annotated)}},
             {"type": "text", "text": json.dumps({"cubes": cubes}, ensure_ascii=False)},
