@@ -15,6 +15,7 @@ If a re-grasp fails the person is asked to put the cube back between the fingers
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -25,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from nexarm_agent.arm import GRIPPER_OPEN, Arm  # noqa: E402
 from nexarm_agent.calibration import DEFAULT_PATH, Sample, SceneCalibration  # noqa: E402
-from nexarm_agent.kinematics import JOINTS, Unreachable, forward  # noqa: E402
+from nexarm_agent.kinematics import JOINTS, ArmGeometry, Unreachable, forward  # noqa: E402
 from nexarm_agent.perception import Cube, annotate  # noqa: E402
 from nexarm_agent.session import confirm_at_desk, open_camera  # noqa: E402
 
@@ -35,6 +36,7 @@ NOMINAL_Z = 0.0125  # grasp point over the mat when a 2.5 cm cube stands on it (
 ROLL = -75.0  # wrist roll used for every spot (typical of the demonstrations)
 
 
+GEO = ArmGeometry()
 VIEW_DIR = Path(__file__).resolve().parents[1] / "outputs" / "autocal"
 
 
@@ -47,26 +49,60 @@ def show(img, text, name="latest"):
     cv2.imwrite(str(VIEW_DIR / "latest.jpg"), view)
 
 
-def detect_new(img, ref) -> list:
-    """Cubes that are in `img` but not in the reference picture of the empty mat (same arm pose)."""
-    lab = cv2.cvtColor(cv2.GaussianBlur(img, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
-    lab0 = cv2.cvtColor(cv2.GaussianBlur(ref, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+def detect_new(img, ref, expect=None) -> list:
+    """Cube-shaped blobs that are in `img` but not in the reference picture, best first.
+
+    Light, exposure and the moved gripper also change pixels (towel, table edge, the parked arm), so
+    a blob only counts when it is cube sized and square, and the candidates are ranked by how much
+    bluer the spot became (the calibration cube is the blue one). With `expect` (a predicted pixel),
+    candidates far from it are dropped and the nearest one wins.
+    """
+    lab_u8 = cv2.cvtColor(cv2.GaussianBlur(img, (5, 5), 0), cv2.COLOR_BGR2LAB)
+    lab0_u8 = cv2.cvtColor(cv2.GaussianBlur(ref, (5, 5), 0), cv2.COLOR_BGR2LAB)
+    lab, lab0 = lab_u8.astype(np.float32), lab0_u8.astype(np.float32)
     lighter = lab[..., 0] - lab0[..., 0] > 25
     chroma = np.linalg.norm(lab[..., 1:] - lab0[..., 1:], axis=2) > 15
     mask = (lighter | chroma).astype(np.uint8) * 255
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    found = []
+    scored = []
     for c in contours:
         area = cv2.contourArea(c)
-        if not 150 <= area <= 5000:
+        if not 300 <= area <= 2500:
             continue
-        m = cv2.moments(c)
         rect = cv2.minAreaRect(c)
-        found.append(Cube(len(found) + 1, m["m10"] / m["m00"], m["m01"] / m["m00"], area, rect[2] % 90.0, "?",
-                          (0, 0, 0), cv2.boxPoints(rect).tolist()))
-    return found
+        w, h = rect[1]
+        if area / max(w * h, 1.0) < 0.55 or max(w, h) / max(min(w, h), 1.0) > 1.8:
+            continue
+        blob = np.zeros(mask.shape, np.uint8)
+        cv2.drawContours(blob, [c], -1, 255, -1)
+        blue_gain = cv2.mean(lab0_u8, mask=blob)[2] - cv2.mean(lab_u8, mask=blob)[2]
+        m = cv2.moments(c)
+        u, v = m["m10"] / m["m00"], m["m01"] / m["m00"]
+        if expect is not None:
+            dist = float(np.hypot(u - expect[0], v - expect[1]))
+            if dist > 60:
+                continue
+            key = dist
+        else:
+            key = -blue_gain
+        scored.append((key, u, v, area, rect))
+    scored.sort(key=lambda t: t[0])
+    return [Cube(i + 1, u, v, area, rect[2] % 90.0, "?", (0, 0, 0), cv2.boxPoints(rect).tolist())
+            for i, (_, u, v, area, rect) in enumerate(scored)]
+
+
+def predict_pixel(samples, x, y):
+    """Where the cube should appear, from the spots seen so far (affine fit; None with fewer than 3)."""
+    if len(samples) < 3:
+        return None
+    src = np.float32([[forward(s.joints, GEO).x, forward(s.joints, GEO).y] for s in samples])
+    dst = np.float32([[s.u, s.v] for s in samples])
+    a, _ = cv2.estimateAffine2D(src, dst)
+    if a is None:
+        return None
+    return a @ np.array([x, y, 1.0])
 
 
 def load_cube(arm: Arm, first: bool = False) -> None:
@@ -107,18 +143,20 @@ def main() -> None:
         arm.park()
         ref = cam.latest(settle=0.5)  # the empty mat, arm parked
         show(ref, "reference: empty mat", "reference")
+        cv2.imwrite(str(VIEW_DIR / "reference_raw.png"), ref)
+        (VIEW_DIR / "samples.jsonl").unlink(missing_ok=True)
         for i, (x, y) in enumerate(GRID, start=1):
             try:
                 above = arm.ik(x, y, NOMINAL_Z + 0.07, ROLL, arm.cmd["gripper"])
-                arm.ik(x, y, NOMINAL_Z - 0.006, ROLL, arm.cmd["gripper"])
+                arm.ik(x, y, NOMINAL_Z - 0.010, ROLL, arm.cmd["gripper"])
             except Unreachable as e:
                 print(f"spot {i} ({x}, {y}) skipped: {e}")
                 continue
             print(f"\nspot {i}/{len(GRID)}: x={x * 1000:.0f} y={y * 1000:.0f} mm")
             g_hold = arm.cmd["gripper"]
             arm.move_joints(above, speed=40)
-            # Down to 6 mm below the expected height, stopping when the cube touches the mat.
-            state, touched = arm.move_line((x, y, NOMINAL_Z - 0.006), ROLL, g_hold, speed=0.025, guard_deg=3.0)
+            # Down to 10 mm below the expected height, stopping when the cube touches the mat.
+            state, touched = arm.move_line((x, y, NOMINAL_Z - 0.010), ROLL, g_hold, speed=0.025, guard_deg=3.0)
             release = arm.read()
             z = forward(release, cal.geo).z
             print(f"    put down at z={z * 1000:.1f} mm ({'touched the mat' if touched else 'no contact felt'})")
@@ -126,12 +164,18 @@ def main() -> None:
             arm.move_line((x, y, z + 0.07), ROLL, GRIPPER_OPEN, speed=0.04)
             arm.park()
             img = cam.latest(settle=0.4)
-            found = detect_new(img, ref)
-            if len(found) != 1:
-                show(annotate(img, found), f"spot {i}: found {len(found)} cubes", f"spot{i}")
-                print(f"    the camera found {len(found)} cubes here; spot not used")
+            cv2.imwrite(str(VIEW_DIR / f"spot{i}_raw.png"), img)
+            p_rel = forward(release, cal.geo)
+            found = detect_new(img, ref, predict_pixel(samples, p_rel.x, p_rel.y))
+            with open(VIEW_DIR / "samples.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps({"spot": i, "joints": {j: float(release[j]) for j in JOINTS},
+                                    "found": [[c.u, c.v] for c in found]}) + "\n")
+            if not found:
+                show(img, f"spot {i}: cube not found", f"spot{i}")
+                print("    the camera did not find the cube here; spot not used")
             else:
                 c = found[0]
+                found = [c]
                 samples.append(Sample(c.u, c.v, c.box, [release[j] for j in JOINTS]))
                 show(annotate(img, found), f"spot {i}: cube at pixel ({c.u:.0f}, {c.v:.0f})  [{len(samples)} points]", f"spot{i}")
                 print(f"    cube seen at pixel ({c.u:.0f}, {c.v:.0f})")
