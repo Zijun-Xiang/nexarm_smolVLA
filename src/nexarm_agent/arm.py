@@ -38,11 +38,23 @@ class MotionError(RuntimeError):
 
 
 class Arm:
+    # Motion style. The defaults are slow and smooth (minimum-jerk). `fast()` multiplies every
+    # speed and uses constant-speed profiles, closer to how a person teleoperates.
+    speed_scale = 1.0
+    smooth = True
+
     def __init__(self, port: str, geo: ArmGeometry | None = None, on_tick: Callable[[dict, dict], None] | None = None):
         self.robot = NexArmFollower(NexArmFollowerConfig(port=port, id="nexarm_agent"))
         self.geo = geo or ArmGeometry()
         self.on_tick = on_tick  # called with (observation, action) every tick, e.g. for recording
         self.cmd: dict[str, float] = {}
+
+    def fast(self, scale: float = 2.5) -> None:
+        self.speed_scale = scale
+        self.smooth = False
+
+    def _profile(self, t: float) -> float:
+        return _min_jerk(t) if self.smooth else t
 
     # ---------------------------------------------------------------- basics
     def connect(self) -> None:
@@ -82,11 +94,16 @@ class Arm:
         # roll turned past 120 degrees by hand; it is brought back in).
         target = {j: min(max(float(target.get(j, start[j])), JOINT_LIMITS[j][0]), JOINT_LIMITS[j][1]) for j in JOINTS}
         span = max(abs(target[j] - start[j]) for j in JOINTS if j != "gripper")
-        duration = max(0.4, 1.875 * span / speed)  # min-jerk peak speed is 1.875 x the average
-        n = int(duration * FPS)
+        speed *= self.speed_scale
+        if self.smooth:
+            duration = max(0.4, 1.875 * span / speed)  # min-jerk peak speed is 1.875 x the average
+        else:
+            duration = max(0.15, span / speed)
+            settle *= 0.3
+        n = max(1, int(duration * FPS))
         state = start
         for i in range(1, n + 1):
-            s = _min_jerk(i / n)
+            s = self._profile(i / n)
             state = self._tick({j: start[j] + (target[j] - start[j]) * s for j in JOINTS})
         t_end = time.perf_counter() + settle + 1.5
         while time.perf_counter() < t_end:
@@ -124,11 +141,11 @@ class Arm:
         x0, y0, z0 = forward(self.cmd, self.geo).x, forward(self.cmd, self.geo).y, forward(self.cmd, self.geo).z
         x1, y1, z1 = xyz_to
         dist = math.dist((x0, y0, z0), (x1, y1, z1))
-        n = max(2, int(dist / speed * FPS))
+        n = max(2, int(dist / (speed * self.speed_scale) * FPS))
         state = self.read()
         lag_ticks = 0
         for i in range(1, n + 1):
-            s = _min_jerk(i / n)
+            s = self._profile(i / n)
             tgt = self.ik(x0 + (x1 - x0) * s, y0 + (y1 - y0) * s, z0 + (z1 - z0) * s, roll, gripper)
             state = self._tick(tgt)
             if guard_deg is not None:
@@ -141,12 +158,13 @@ class Arm:
                     for _ in range(int(0.3 * FPS)):
                         state = self._tick(back)
                     return state, True
-        for _ in range(int(0.3 * FPS)):
+        for _ in range(int((0.3 if self.smooth else 0.1) * FPS)):
             state = self._tick(self.cmd)
         return state, False
 
     # ---------------------------------------------------------------- gripper
     def set_gripper(self, value: float, seconds: float = 0.6) -> float:
+        seconds /= self.speed_scale
         tgt = dict(self.cmd)
         tgt["gripper"] = value
         state = self.read()
@@ -156,6 +174,7 @@ class Arm:
 
     def grasp(self, squeeze: float = 8.0, speed: float = 60.0) -> tuple[bool, float]:
         """Close until the fingers stop on something, then squeeze lightly. Returns (holding, opening)."""
+        speed *= self.speed_scale
         tgt = dict(self.cmd)
         g = tgt["gripper"]
         state = self.read()

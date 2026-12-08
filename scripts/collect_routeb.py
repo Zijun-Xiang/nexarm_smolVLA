@@ -108,6 +108,8 @@ def main() -> None:
     ap.add_argument("--name", default="nexarm_stack_routeb")
     ap.add_argument("--effort", default="medium", choices=["low", "medium", "high"])
     ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--fast", type=float, default=0.0,
+                    help="speed multiplier with constant-speed moves instead of slow smooth ones (e.g. 2.5)")
     args = ap.parse_args()
 
     rng = np.random.default_rng(args.seed)
@@ -120,6 +122,9 @@ def main() -> None:
     confirm_at_desk()
     arm = Arm(args.port, cal.geo, on_tick=rec.on_tick)
     arm.connect()
+    if args.fast:
+        arm.fast(args.fast)
+        print(f"Fast moves: x{args.fast}, no smoothing")
     skills = TrackingSkills(arm, top, cal, wrist)
     log = Path(rec.root).parent / f"{args.name}_runs.jsonl"
     saved = tried = 0

@@ -12,7 +12,8 @@ param(
     [switch]$Auto,
     [string]$Task = "",
     [string]$Effort = "medium",
-    [int]$Episodes = 70
+    [int]$Episodes = 70,
+    [double]$Fast = 0
 )
 . "$PSScriptRoot\station.ps1"
 $top = $TopCameraId
@@ -29,7 +30,7 @@ switch ($Mode) {
         if ($Task) { $a += @("--task", $Task) }
         if ($Mode -eq "collect") {
             $a = @((Join-Path $PSScriptRoot "collect_routeb.py"), "--port", $FollowerPort, "--top", $top,
-                   "--wrist", $WristCameraId, "--episodes", $Episodes, "--effort", $Effort)
+                   "--wrist", $WristCameraId, "--episodes", $Episodes, "--effort", $Effort, "--fast", $Fast)
         }
         & $Py @a
     }
