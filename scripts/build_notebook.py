@@ -67,6 +67,12 @@ SMOLVLA_BASE = ["--policy.path=lerobot/smolvla_base", "--policy.empty_cameras=1"
     ("md", "## 4. 数据效率：只用前 10 / 25 条示教微调"),
     ("code", """for n in (10, 25):
     train(f"smolvla_nexarm_stack_{n}ep", SMOLVLA_BASE, episodes=range(n), steps=10000)"""),
+    ("md", """## 5. 视觉语言模型用满 32 层
+
+SmolVLA 默认只用视觉语言模型的前 16 层，动作专家的层数和它相同。这里两边都用 32 层：
+前 16 层沿用 smolvla_base 的预训练权重，动作专家的后 16 层没有预训练权重，从随机初始化开始学。
+层数变了就必须重新微调，不能直接拿主实验的模型改层数部署。可训练参数从约 1 亿变成约 2 亿，训练和推理都更慢。"""),
+    ("code", 'train("smolvla_nexarm_stack_32l", SMOLVLA_BASE + ["--policy.num_vlm_layers=32"])'),
     ("md", "训练完成后模型在 `https://huggingface.co/<你的用户名>/<实验名>`，回到笔记本上用 `rollout.bat` 做真机评估。"),
 ]
 
