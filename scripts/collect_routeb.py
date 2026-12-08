@@ -132,7 +132,8 @@ def main() -> None:
         arm.check_shoulder()
         while saved < args.episodes:
             while not two_cubes(skills):
-                input(">>> Put exactly two cubes apart on the mat (inside the orange area), then press Enter: ")
+                print(">>> Put exactly two cubes apart on the mat (inside the orange area), then press Enter:", flush=True)
+                input("> ")
             tried += 1
             print(f"\n=== episode {tried} (saved {saved}/{args.episodes}) ===")
             skills.last_place = None

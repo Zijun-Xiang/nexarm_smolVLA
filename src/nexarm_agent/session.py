@@ -56,9 +56,10 @@ def opened(args, need_arm: bool = True, need_calibration: bool = True):
 
 
 def confirm_at_desk() -> None:
-    ans = input(
-        "\nThe follower is about to move. Are you at the desk, with a hand near its 12 V switch, and is no other "
-        "program using the arm? Type y and Enter: "
-    )
+    # The question ends with a newline: a window that copies the output to a log file (Tee-Object)
+    # only shows complete lines, so a prompt without one would stay invisible.
+    print("\nThe follower is about to move. Are you at the desk, with a hand near its 12 V switch, and is no other "
+          "program using the arm? Type y and Enter:", flush=True)
+    ans = input("> ")
     if ans.strip().lower() != "y":
         raise SystemExit("Not started.")
