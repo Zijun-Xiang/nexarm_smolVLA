@@ -2,7 +2,7 @@
 
     python scripts/collect_routeb.py --port COM18 --wrist "a&721b338" --episodes 70
 
-Each episode: the arm starts parked with two (--cubes 3: three) separate cubes on the mat, Claude stacks them
+Each episode: the arm starts parked with two (--cubes 3 / 4: three / four) separate cubes on the mat, Claude stacks them
 (recorded at 30 Hz, both cameras, same format as data/nexarm_stack_cubes), the arm parks and the
 episode is saved if the stack succeeded. Then, without recording, the arm unstacks the cubes and
 puts them at new random spots and angles, so the next episode starts from a different scene.
@@ -35,16 +35,20 @@ PLANNER_TASKS = {
     2: "Stack two cubes: pick up one cube and put it on top of another cube.",
     3: "Stack all three cubes into one tower: put one cube on top of another, then put the third "
        "cube on top of that two-cube stack.",
+    4: "Stack all four cubes into one tower: put one cube on top of another, then the third cube on "
+       "top of that stack, then the fourth cube on top of the three-cube stack.",
 }
 DATASET_TASKS = {
     2: "Stack the cubes on top of each other.",  # the same words as data/nexarm_stack_cubes
     3: "Stack the three cubes on top of each other.",
+    4: "Stack the four cubes on top of each other.",
 }
-DATASET_NAMES = {2: "nexarm_stack_routeb", 3: "nexarm_stack3_routeb"}
+DATASET_NAMES = {2: "nexarm_stack_routeb", 3: "nexarm_stack3_routeb", 4: "nexarm_stack4_routeb"}
 # Where reset puts cubes (arm frame, metres): the part of the mat the calibration covered.
 SPOT_X = (0.14, 0.25)
 SPOT_Y = (0.03, 0.14)
 MIN_GAP = 0.07  # centre to centre, so the fingers never touch the other cube
+MIN_SPOT_GAP = 0.045  # never closer than this (a 25 mm cube plus room for a finger on each side)
 SAME_SPOT = 0.035  # a target this close to the stack the arm built is that stack
 
 
@@ -107,15 +111,22 @@ class TrackingSkills(CodedSkills):
 
 def free_spot(skills: CodedSkills, avoid: list, rng: np.random.Generator) -> tuple[float, float]:
     poly = np.float32(skills.cal.workspace) if skills.cal.workspace else None
+    best, best_gap = None, 0.0
     for i in range(900):
         gap = MIN_GAP * (1.0 if i < 300 else 0.85 if i < 600 else 0.7)  # crowded: accept a little closer
         xy = (float(rng.uniform(*SPOT_X)), float(rng.uniform(*SPOT_Y)))
-        if any(np.hypot(xy[0] - a[0], xy[1] - a[1]) < gap for a in avoid):
+        room = min((float(np.hypot(xy[0] - a[0], xy[1] - a[1])) for a in avoid), default=1.0)
+        if room < gap and room <= best_gap:
             continue
         if poly is not None and cv2.pointPolygonTest(poly, tuple(map(float, skills.cal.xy_to_pixel(*xy))), False) < 0:
             continue
-        if skills.reachable(Target("spot", xy=xy)):
+        if not skills.reachable(Target("spot", xy=xy)):
+            continue
+        if room >= gap:
             return xy
+        best, best_gap = xy, room
+    if best is not None and best_gap >= MIN_SPOT_GAP:  # four cubes on a small patch: the roomiest spot
+        return best
     raise RuntimeError("no free spot found")
 
 
@@ -169,7 +180,7 @@ def main() -> None:
     ap.add_argument("--wrist", required=True, help="wrist camera USB id piece (station.ps1 WristCameraId)")
     ap.add_argument("--episodes", type=int, default=70, help="successful episodes to add")
     ap.add_argument("--name", default=None, help="dataset name (default: by the number of cubes)")
-    ap.add_argument("--cubes", type=int, default=2, choices=[2, 3], help="cubes to stack")
+    ap.add_argument("--cubes", type=int, default=2, choices=[2, 3, 4], help="cubes to stack")
     ap.add_argument("--effort", default="medium", choices=["low", "medium", "high"])
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--fast", type=float, default=0.0,

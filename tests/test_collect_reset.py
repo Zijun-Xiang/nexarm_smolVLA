@@ -94,3 +94,26 @@ def test_tracking_uses_the_known_stack(monkeypatch):
     assert seen[-1].stack_height == 3 and skills.stack.stack_height == 2
     skills.place(Target("elsewhere", xy=(0.24, 0.12), stack_height=0))
     assert skills.stack.xy == (0.24, 0.12) and skills.stack.stack_height == 1
+
+
+def test_reset_takes_four_cubes_apart(monkeypatch):
+    cal = make_cal()
+    stack = (0.20, 0.08)
+    fake = FakeFollower(z_floor=0.0, cube_at=stack)
+    fake.cube_top = 0.2
+    arm = make_arm(monkeypatch, fake)
+    skills = collect.TrackingSkills(arm, Top(), cal)
+    skills.detect.background = None
+    skills.stack = Target("the stack", xy=stack, yaw=0.0, stack_height=4)
+    places = []
+    real_place = collect.CodedSkills.place
+    monkeypatch.setattr(collect.CodedSkills, "place", lambda self, t: (places.append(t), real_place(self, t))[1])
+    for seed in range(5):  # the patch is small for four cubes: it must work every time
+        places.clear()
+        skills.stack = Target("the stack", xy=stack, yaw=0.0, stack_height=4)
+        assert collect.reset(skills, np.random.default_rng(seed))
+        spots = [p.xy for p in places]
+        assert len(spots) == 4
+        for i, a in enumerate(spots):
+            for b in spots[i + 1:]:
+                assert np.hypot(a[0] - b[0], a[1] - b[1]) >= collect.MIN_SPOT_GAP
