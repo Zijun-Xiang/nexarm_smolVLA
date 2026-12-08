@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Policy,
     [double]$Seconds = 60,
     [switch]$Rtc,
+    [int]$ActionSteps = 0,   # execute only this many steps of each 50-step chunk before looking again (0 = as trained)
     [string]$Record = ""   # dataset name: also record cameras, states and actions to data\<name>
 )
 . "$PSScriptRoot\station.ps1"
@@ -19,6 +20,7 @@ if (-not (Test-Path $Policy)) {
 # for Windows PowerShell 5, which is what the launchers start.
 $extra = @('--rename_map={\"observation.images.top\": \"observation.images.camera1\", \"observation.images.wrist\": \"observation.images.camera2\"}')
 if ($Rtc) { $extra += "--inference.type=rtc" }
+if ($ActionSteps -gt 0) { $extra += "--policy.n_action_steps=$ActionSteps" }
 $strategy = "base"
 if ($Record) {
     $strategy = "episodic"
