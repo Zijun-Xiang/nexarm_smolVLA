@@ -35,7 +35,7 @@ class Target:
     cube: Cube | None = None
     xy: tuple[float, float] | None = None  # metres, arm frame
     yaw: float | None = None  # cube edge direction, degrees, arm frame
-    stack_height: int = 1  # cubes in the stack at this spot (for place)
+    stack_height: int = 1  # place: cubes already at this spot (0 = the bare mat); pick: the cube's level
 
 
 @dataclass
@@ -110,7 +110,8 @@ class CodedSkills:
         if self.holding:
             return SkillResult(False, "Already holding a cube: place it first.")
         x, y = target.xy
-        z = self.cal.grasp_z(x, y)
+        # The cube's level: 1 on the mat, 2 on top of another cube, ...
+        z = self.cal.grasp_z(x, y) + (target.stack_height - 1) * self.cal.cube_size
         try:
             above = arm.ik(x, y, z + APPROACH_HEIGHT, 0.0, GRIPPER_OPEN)
             roll = self._roll(target, above["shoulder_pan"])

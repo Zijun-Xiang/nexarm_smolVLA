@@ -84,6 +84,24 @@ powershell -ExecutionPolicy Bypass -File scripts\agent.ps1 run
 
 只想看 Claude 怎么规划、不动机械臂：`scripts\agent.ps1 dry`。
 
+### 5. 用路线 B 自己采训练数据
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\agent.ps1 collect -Episodes 70
+```
+
+每一条数据是这样来的：
+1. 机械臂收起，垫子上两个分开的方块。
+2. Claude 规划、代码技能执行，把一个方块叠到另一个上，最后收起。这一段按 30 Hz 录下来：两个相机画面、关节读数（`observation.state`）和发给机械臂的关节目标（`action`），格式和 `data\nexarm_stack_cubes` 里的 50 条演示完全一样，任务文字也一样。Claude 思考时机械臂不动，也不录，所以数据里没有停顿。
+3. 叠成功才保存，失败的整条丢掉。
+4. 不录的复位：机械臂把上面的方块拿下来，放到随机的新位置和角度，再把下面的方块也挪到别处，然后开始下一条。
+
+数据存在 `data\nexarm_stack_routeb`，每条的记录（用时、是否保存、Claude 的总结）在 `data\nexarm_stack_routeb_runs.jsonl`。中途按 Ctrl+C 可以停，已经保存的不会丢，再运行同一个命令会接着往后加。
+
+两点要注意：
+- 顶部相机的曝光会锁在和 50 条演示差不多的亮度（演示白天录，画面偏亮），这样新旧数据看起来一致。腕部相机保持自动曝光，和演示一样。
+- 这些动作是代码生成的，比人手遥操作更规整：速度平滑、每次都竖直下降。训练时最好和原来的 50 条人手演示混在一起用。
+
 ## 安全
 
 - 每次开始前程序会让大臂小幅动一下再回来，大臂失力（过载保护）时会直接报错，提示你断电 5 秒。
