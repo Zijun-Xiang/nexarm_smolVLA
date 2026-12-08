@@ -73,7 +73,8 @@ def detect_cubes(img: np.ndarray, p: DetectParams | None = None) -> list[Cube]:
     lighter = lab[..., 0] - lab_bg[..., 0] > p.cube_lighter
     chroma = np.linalg.norm(lab[..., 1:] - lab_bg[..., 1:], axis=2) > p.cube_chroma
     region = workspace_mask(img.shape, p)
-    bright = ((lighter | chroma) & (region > 0)).astype(np.uint8) * 255
+    # A shadow next to a cube is darker than the mat with the same colour: not a cube.
+    bright = ((lighter | chroma) & (region > 0) & ~shadow_mask(img, bg)).astype(np.uint8) * 255
     bright = cv2.morphologyEx(bright, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     bright = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
     contours, _ = cv2.findContours(bright, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -98,6 +99,66 @@ def detect_cubes(img: np.ndarray, p: DetectParams | None = None) -> list[Cube]:
     for i, c in enumerate(cubes, start=1):
         c.id = i
     return cubes
+
+
+def match_exposure(ref: np.ndarray, img: np.ndarray) -> np.ndarray:
+    """`ref` scaled per colour channel so its brightness and white balance match `img`.
+
+    Most of the picture does not change between two shots, so the median ratio per channel is the
+    camera's exposure / white-balance drift; scaling it away stops the whole scene from "changing".
+    """
+    r = ref.astype(np.float32) + 1.0
+    i = img.astype(np.float32) + 1.0
+    ok = (ref.max(axis=2) < 250) & (img.max(axis=2) < 250) & (ref.min(axis=2) > 10)
+    gain = np.median(i[ok] / r[ok], axis=0) if ok.sum() > 1000 else np.ones(3, np.float32)
+    return np.clip(r * gain - 1.0, 0, 255).astype(np.uint8)
+
+
+def shadow_mask(img: np.ndarray, ref: np.ndarray, darkest: float = 0.35, lightest: float = 0.92,
+                spread: float = 0.12) -> np.ndarray:
+    """Pixels that only got darker, with the same colour: a shadow falling on the background.
+
+    In a shadow every channel drops by about the same factor (less light, same surface), while an
+    object put there has its own colour, so the channel ratios differ.
+    """
+    ratio = (cv2.GaussianBlur(img, (5, 5), 0).astype(np.float32) + 1.0) / (
+        cv2.GaussianBlur(ref, (5, 5), 0).astype(np.float32) + 1.0)
+    lo, hi = ratio.min(axis=2), ratio.max(axis=2)
+    return (lo >= darkest) & (hi <= lightest) & (hi - lo <= spread)
+
+
+def glare_mask(img: np.ndarray, ref: np.ndarray) -> np.ndarray:
+    """Pixels blown out to white in both pictures (a lamp reflection that stayed): nothing to compare.
+
+    Only where both are blown: a bright cube top can itself be near white, so blown pixels in the
+    new picture alone must still count.
+    """
+    def blown(x: np.ndarray) -> np.ndarray:
+        hsv = cv2.cvtColor(x, cv2.COLOR_BGR2HSV)
+        return (hsv[..., 2] >= 250) & (hsv[..., 1] <= 25)
+    return blown(img) & blown(ref)
+
+
+def change_mask(img: np.ndarray, ref: np.ndarray, lighter: float = 25.0, chroma: float = 15.0) -> np.ndarray:
+    """What is really new in `img` compared with `ref`: exposure drift, shadows and glare removed."""
+    ref = match_exposure(ref, img)
+    lab = cv2.cvtColor(cv2.GaussianBlur(img, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab0 = cv2.cvtColor(cv2.GaussianBlur(ref, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+    new = (lab[..., 0] - lab0[..., 0] > lighter) | (np.linalg.norm(lab[..., 1:] - lab0[..., 1:], axis=2) > chroma)
+    new &= ~shadow_mask(img, ref) & ~glare_mask(img, ref)
+    mask = new.astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+
+
+def cube_like(contour: np.ndarray, min_area: float = 300, max_area: float = 2500,
+              min_fill: float = 0.55, max_aspect: float = 1.8) -> bool:
+    """Cube sized and roughly square from above (a shadow streak or a reflection usually is not)."""
+    area = cv2.contourArea(contour)
+    if not min_area <= area <= max_area:
+        return False
+    w, h = cv2.minAreaRect(contour)[1]
+    return area / max(w * h, 1.0) >= min_fill and max(w, h) / max(min(w, h), 1.0) <= max_aspect
 
 
 def _color_name(h: int, s: int, v: int) -> str:
@@ -127,7 +188,8 @@ def annotate(img: np.ndarray, cubes: list[Cube], extra: list[tuple[float, float,
 class Camera:
     """A camera read continuously in a background thread, so that `latest()` is always fresh."""
 
-    def __init__(self, index: int, width: int = 640, height: int = 480, backend: int = cv2.CAP_DSHOW):
+    def __init__(self, index: int, width: int = 640, height: int = 480, backend: int = cv2.CAP_DSHOW,
+                 lock_exposure: bool = True):
         self.cap = cv2.VideoCapture(index, backend)
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
@@ -144,6 +206,26 @@ class Camera:
             time.sleep(0.05)
         if self._frame is None:
             raise RuntimeError(f"Camera {index} gave no picture")
+        self.locked = self.lock_exposure() if lock_exposure else {}
+
+    def lock_exposure(self, warmup: float = 1.5) -> dict:
+        """Let auto exposure and white balance settle once, then freeze them.
+
+        With them left on, the picture brightens and darkens as the arm moves through the view,
+        and a picture-to-picture comparison sees the whole scene change. Returns the values it set
+        (empty if the camera driver ignores the request).
+        """
+        time.sleep(warmup)
+        exposure = self.cap.get(cv2.CAP_PROP_EXPOSURE)
+        wb = self.cap.get(cv2.CAP_PROP_WB_TEMPERATURE)
+        done = {}
+        if self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25):  # DirectShow: 0.25 manual, 0.75 auto
+            self.cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+            done["exposure"] = exposure
+        if wb > 0 and self.cap.set(cv2.CAP_PROP_AUTO_WB, 0):
+            self.cap.set(cv2.CAP_PROP_WB_TEMPERATURE, wb)
+            done["white_balance"] = wb
+        return done
 
     def _run(self) -> None:
         while not self._stop:

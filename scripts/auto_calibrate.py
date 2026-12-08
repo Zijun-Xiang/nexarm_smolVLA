@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from nexarm_agent.arm import GRIPPER_OPEN, Arm  # noqa: E402
 from nexarm_agent.calibration import DEFAULT_PATH, Sample, SceneCalibration  # noqa: E402
 from nexarm_agent.kinematics import JOINTS, ArmGeometry, Unreachable, forward  # noqa: E402
-from nexarm_agent.perception import Cube, annotate  # noqa: E402
+from nexarm_agent.perception import Cube, annotate, change_mask, cube_like, match_exposure  # noqa: E402
 from nexarm_agent.session import confirm_at_desk, open_camera  # noqa: E402
 
 # Where the demonstrations put the cubes (arm frame, metres): x forward, y to the arm's left.
@@ -52,29 +52,21 @@ def show(img, text, name="latest"):
 def detect_new(img, ref, expect=None) -> list:
     """Cube-shaped blobs that are in `img` but not in the reference picture, best first.
 
-    Light, exposure and the moved gripper also change pixels (towel, table edge, the parked arm), so
-    a blob only counts when it is cube sized and square, and the candidates are ranked by how much
+    Exposure drift, shadows and glare are removed first (perception.change_mask). The moved gripper
+    and the towel can still change pixels, so a blob only counts when it is cube sized and square, and the candidates are ranked by how much
     bluer the spot became (the calibration cube is the blue one). With `expect` (a predicted pixel),
     candidates far from it are dropped and the nearest one wins.
     """
     lab_u8 = cv2.cvtColor(cv2.GaussianBlur(img, (5, 5), 0), cv2.COLOR_BGR2LAB)
-    lab0_u8 = cv2.cvtColor(cv2.GaussianBlur(ref, (5, 5), 0), cv2.COLOR_BGR2LAB)
-    lab, lab0 = lab_u8.astype(np.float32), lab0_u8.astype(np.float32)
-    lighter = lab[..., 0] - lab0[..., 0] > 25
-    chroma = np.linalg.norm(lab[..., 1:] - lab0[..., 1:], axis=2) > 15
-    mask = (lighter | chroma).astype(np.uint8) * 255
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    lab0_u8 = cv2.cvtColor(cv2.GaussianBlur(match_exposure(ref, img), (5, 5), 0), cv2.COLOR_BGR2LAB)
+    mask = change_mask(img, ref)
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     scored = []
     for c in contours:
+        if not cube_like(c):
+            continue
         area = cv2.contourArea(c)
-        if not 300 <= area <= 2500:
-            continue
         rect = cv2.minAreaRect(c)
-        w, h = rect[1]
-        if area / max(w * h, 1.0) < 0.55 or max(w, h) / max(min(w, h), 1.0) > 1.8:
-            continue
         blob = np.zeros(mask.shape, np.uint8)
         cv2.drawContours(blob, [c], -1, 255, -1)
         blue_gain = cv2.mean(lab0_u8, mask=blob)[2] - cv2.mean(lab_u8, mask=blob)[2]
