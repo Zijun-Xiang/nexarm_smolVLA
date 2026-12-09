@@ -23,7 +23,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from nexarm_agent.arm import FPS, Arm  # noqa: E402
+from nexarm_agent.arm import FPS, GRIPPER_OPEN, Arm  # noqa: E402
 from nexarm_agent.kinematics import JOINT_LIMITS, JOINTS  # noqa: E402
 from nexarm_agent.perception import Camera, find_camera_index  # noqa: E402
 from nexarm_agent.session import confirm_at_desk  # noqa: E402
@@ -75,6 +75,9 @@ def main() -> None:
     home = dict(arm.cmd)
     try:
         arm.check_shoulder()
+        # Start where route B's episodes start: parked beside the mat with the gripper open.
+        arm.park()
+        arm.set_gripper(GRIPPER_OPEN)
         policy.reset()
         if rec:
             rec.start()
@@ -106,7 +109,7 @@ def main() -> None:
     finally:
         arm.hold(0.5)
         if input("Move the arm back to where it started? Type y and Enter (anything else leaves it): ").strip().lower() in ("y", "yes"):
-            arm.move_joints(home, speed=30)
+            arm.park()
         arm.disconnect()
         top.close()
         wrist.close()
