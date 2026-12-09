@@ -19,7 +19,7 @@ import numpy as np
 
 from .arm import GRIPPER_OPEN, Arm, MotionError
 from .calibration import SceneCalibration, background_path
-from .kinematics import Unreachable, inverse, roll_for_yaw
+from .kinematics import Unreachable, forward, inverse, roll_for_yaw
 from .perception import Camera, Cube, DetectParams, annotate, detect_cubes
 
 log = logging.getLogger(__name__)
@@ -154,17 +154,27 @@ class CodedSkills:
         except Unreachable as e:
             return SkillResult(False, f"Cannot reach {target.description}: {e}")
         self.parked = False
+        z_mat = self.cal.grasp_z(x, y)
         try:
             arm.move_joints(above, speed=35)
-            # Stop 3 mm above the computed height, or earlier on contact, then let go.
-            _, touched = arm.move_line((x, y, z + 0.003), roll, g_hold, speed=0.025, guard_deg=3.0)
+            # Go down until the held cube touches what is below it, a little past the expected
+            # height. If nothing is there yet (the stack is shorter than thought: a cube fell),
+            # keep feeling down to the mat. Releasing right on contact never drops the cube.
+            _, touched = arm.move_line((x, y, z - 0.004), roll, g_hold, speed=0.025, guard_deg=3.0)
+            if not touched and z - 0.004 > z_mat + 0.003:
+                _, touched = arm.move_line((x, y, z_mat - 0.002), roll, g_hold, speed=0.025, guard_deg=3.0)
+            z_now = forward(arm.cmd, self.cal.geo).z - (0.004 if touched else 0.0)  # a touch backs off 4 mm
+            below = max(0, round((z_now - z_mat) / self.cal.cube_size))  # cubes under the placed one
             arm.set_gripper(GRIPPER_OPEN, seconds=0.6)
             self.holding = False
             arm.move_line((x, y, z + APPROACH_HEIGHT), roll, GRIPPER_OPEN, speed=0.04)
         except MotionError as e:
             return SkillResult(False, f"Motion stopped: {e}")
-        return SkillResult(True, f"Released the cube on {target.description}.",
-                           {"x_mm": round(x * 1000), "y_mm": round(y * 1000), "touched": touched})
+        note = "" if below == target.stack_height else \
+            f" It touched down {below} cube(s) high, not {target.stack_height} as expected."
+        return SkillResult(True, f"Released the cube on {target.description}.{note}",
+                           {"x_mm": round(x * 1000), "y_mm": round(y * 1000), "touched": touched,
+                            "cubes_below": below})
 
     def home(self) -> SkillResult:
         arm = self._need_arm()

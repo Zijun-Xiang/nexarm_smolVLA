@@ -90,7 +90,11 @@ def test_tracking_uses_the_known_stack(monkeypatch):
     r = skills.place(Target("cube 2", xy=(0.19, 0.08), yaw=30.0, stack_height=1))
     assert seen[-1].xy == (0.18, 0.08) and seen[-1].stack_height == 2 and seen[-1].yaw == 5.0
     assert skills.stack.stack_height == 3 and "3 cubes" in r.message
-    skills.pick(Target("top", xy=(0.181, 0.079)))
+    # A cube lying next to the stack is picked from the mat, not at the stack's height.
+    skills.pick(Target("fallen cube", xy=(0.20, 0.08), stack_height=1))
+    assert seen[-1].stack_height == 1 and skills.stack.stack_height == 3
+    # The target the look marked as the stack (its known spot, stack_height > 1) is its top cube.
+    skills.pick(Target("top", xy=(0.18, 0.08), stack_height=3))
     assert seen[-1].stack_height == 3 and skills.stack.stack_height == 2
     skills.place(Target("elsewhere", xy=(0.24, 0.12), stack_height=0))
     assert skills.stack.xy == (0.24, 0.12) and skills.stack.stack_height == 1
@@ -117,3 +121,32 @@ def test_reset_takes_four_cubes_apart(monkeypatch):
         for i, a in enumerate(spots):
             for b in spots[i + 1:]:
                 assert np.hypot(a[0] - b[0], a[1] - b[1]) >= collect.MIN_SPOT_GAP
+
+
+def test_place_feels_the_real_height(monkeypatch):
+    """Expecting a stack of 2 where only 1 cube stands (one fell): the cube goes down to it."""
+    cal = make_cal()
+    x, y = 0.18, 0.06
+    one_cube = cal.grasp_z(x, y) + cal.cube_size  # the top of a single cube
+    fake = FakeFollower(z_floor=one_cube - 0.002)
+    arm = make_arm(monkeypatch, fake)
+    skills = collect.TrackingSkills(arm, Top(), cal)
+    skills.holding = True
+    skills.stack = Target("the stack", xy=(x, y), yaw=0.0, stack_height=2)
+    r = skills.place(Target("the stack", xy=(x, y), yaw=0.0, stack_height=2))
+    assert r.ok and r.data["touched"] and r.data["cubes_below"] == 1, r.message
+    assert skills.stack.stack_height == 2  # one under it plus the one just placed
+
+
+def test_observe_uses_the_poses_the_reset_left(monkeypatch):
+    cal = make_cal()
+    skills = collect.TrackingSkills(None, Top(), cal)
+    from nexarm_agent.skills import Observation
+    seen = Target("the red cube", xy=(0.162, 0.071), yaw=31.0)
+    far = Target("the blue cube", xy=(0.24, 0.13), yaw=5.0)
+    monkeypatch.setattr(collect.CodedSkills, "observe",
+                        lambda self: Observation(None, None, [], {1: seen, 2: far}))
+    skills.known = [Target("placed", xy=(0.16, 0.07), yaw=12.0)]
+    obs = skills.observe()
+    assert obs.targets[1].xy == (0.16, 0.07) and obs.targets[1].yaw == 12.0
+    assert obs.targets[2].xy == (0.24, 0.13) and obs.targets[2].yaw == 5.0

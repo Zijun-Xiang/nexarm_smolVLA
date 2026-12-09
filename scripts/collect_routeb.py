@@ -49,33 +49,42 @@ SPOT_X = (0.14, 0.25)
 SPOT_Y = (0.03, 0.14)
 MIN_GAP = 0.07  # centre to centre, so the fingers never touch the other cube
 MIN_SPOT_GAP = 0.045  # never closer than this (a 25 mm cube plus room for a finger on each side)
-SAME_SPOT = 0.035  # a target this close to the stack the arm built is that stack
+SAME_SPOT = 0.035  # a detection this close to a cube the arm put down is that cube (or stack)
 
 
 class TrackingSkills(CodedSkills):
-    """Coded skills that keep track of the stack the arm builds.
+    """Coded skills that remember where the arm itself put cubes.
 
-    `stack` is where the arm put its last cube, with stack_height = how many cubes stand there.
-    The arm knows that spot exactly, so picks and places on it use the known position and height
-    instead of the camera's (a tall stack looks shifted from above, and its height cannot be seen).
+    `stack` is where the arm put its last cube, with stack_height = how many cubes stand there,
+    measured by touch when placing (the height cannot be seen from above). `known` are the cubes the
+    reset put on the mat, at the exact position and angle the gripper left them. The camera only
+    finds cubes roughly (a tall stack looks shifted, and the angle of a blob is noisy), so a detected
+    cube close to a known one takes the known position and angle: picks then grip it square, and
+    the cubes of a tower line up edge to edge.
     """
 
     stack: Target | None = None
+    known: list[Target] = []
     picks = 0  # picks in this episode: a clean run needs exactly one per moved cube
 
-    def _on_stack(self, target: Target) -> bool:
-        s = self.stack
-        return s is not None and float(np.hypot(target.xy[0] - s.xy[0], target.xy[1] - s.xy[1])) < SAME_SPOT
+    def _dist(self, a, b) -> float:
+        return float(np.hypot(a[0] - b[0], a[1] - b[1]))
 
     def observe(self):
         obs = super().observe()
+        # Cubes the reset placed: known pose instead of the camera's estimate.
+        for t in obs.targets.values():
+            k = min(self.known, key=lambda k: self._dist(k.xy, t.xy), default=None)
+            if k is not None and self._dist(k.xy, t.xy) < SAME_SPOT:
+                t.xy, t.yaw = k.xy, k.yaw
         s = self.stack
         if s is None:
             return obs
-        near = [i for i, t in obs.targets.items() if self._on_stack(t)]
-        if near:  # the detector found it: tell the planner how tall it is
-            for i in near:
-                obs.targets[i].stack_height = s.stack_height
+        # The stack: only the blob nearest to it (a cube that fell off next to it is not the stack).
+        near = min(obs.targets, key=lambda i: self._dist(obs.targets[i].xy, s.xy), default=None)
+        if near is not None and self._dist(obs.targets[near].xy, s.xy) < SAME_SPOT:
+            t = obs.targets[near]
+            t.xy, t.yaw, t.stack_height = s.xy, s.yaw, s.stack_height
             return obs
         # A stack the detector missed (its colours mix, or its top glares): add it, so it has a number.
         u, v = (float(c) for c in self.cal.xy_to_pixel(*s.xy))
@@ -89,25 +98,30 @@ class TrackingSkills(CodedSkills):
         return obs
 
     def pick(self, target: Target) -> SkillResult:
-        on = self._on_stack(target)
-        if on:  # take the top cube of the stack
-            s = self.stack
-            target = Target(target.description, target.cube, s.xy, s.yaw, s.stack_height)
+        s = self.stack
+        # Only the target the last look marked as the stack is taken from the top of the stack.
+        on = s is not None and target.stack_height > 1 and self._dist(target.xy, s.xy) < 1e-6
+        if not on:
+            target = Target(target.description, target.cube, target.xy, target.yaw, 1)
         self.picks += 1
         r = super().pick(target)
-        if r.ok and on:
-            left = self.stack.stack_height - 1
-            self.stack = Target("the stack", None, self.stack.xy, self.stack.yaw, left) if left >= 2 else None
+        if r.ok:
+            self.known = [k for k in self.known if self._dist(k.xy, target.xy) > 0.005]
+            if on:
+                left = s.stack_height - 1
+                self.stack = Target("the stack", None, s.xy, s.yaw, left) if left >= 2 else None
         return r
 
     def place(self, target: Target) -> SkillResult:
-        if self._on_stack(target):
-            s = self.stack
+        s = self.stack
+        if s is not None and self._dist(target.xy, s.xy) < SAME_SPOT:
             target = Target(target.description, target.cube, s.xy, s.yaw, s.stack_height)
         r = super().place(target)
         if r.ok:
-            self.stack = Target("the stack", None, target.xy, target.yaw, target.stack_height + 1)
-            r.message += f" That stack now has {target.stack_height + 1} cubes."
+            height = r.data.get("cubes_below", target.stack_height) + 1  # measured by touch
+            self.stack = Target("the stack", None, target.xy, target.yaw, height)
+            self.known = [k for k in self.known if self._dist(k.xy, target.xy) > 0.005]
+            r.message += f" That stack now has {height} cubes."
         return r
 
 
@@ -132,13 +146,15 @@ def free_spot(skills: CodedSkills, avoid: list, rng: np.random.Generator) -> tup
     raise RuntimeError("no free spot found")
 
 
-def move_cube(skills: TrackingSkills, src: Target, avoid: list, rng) -> tuple[float, float] | None:
+def move_cube(skills: TrackingSkills, src: Target, avoid: list, rng) -> Target | None:
+    """Move one cube to a free spot; returns where it was put (position and angle)."""
     r = CodedSkills.pick(skills, src)
     print("   ", r.message)
     if not r.ok:
         return None
-    dst = free_spot(skills, avoid, rng)
-    r = CodedSkills.place(skills, Target("a free spot", xy=dst, yaw=float(rng.uniform(-45, 45)), stack_height=0))
+    dst = Target("a cube the reset placed", xy=free_spot(skills, avoid, rng), yaw=float(rng.uniform(-45, 45)),
+                 stack_height=0)
+    r = CodedSkills.place(skills, dst)
     print("   ", r.message)
     return dst if r.ok else None
 
@@ -153,16 +169,19 @@ def reset(skills: TrackingSkills, rng) -> bool:
     if stack is None:
         return False
     # Cubes left lying around (a failed run) keep their spots: stay clear of them.
-    loose = [t.xy for t in skills.observe().targets.values() if not skills._on_stack(t)]
+    loose = [t for t in skills.observe().targets.values() if skills._dist(t.xy, stack.xy) >= SAME_SPOT]
     skills.stack = None
-    placed: list = []
+    placed: list[Target] = []
     for level in range(stack.stack_height, 0, -1):
         cube = Target("the top cube", xy=stack.xy, yaw=stack.yaw, stack_height=level)
-        avoid = loose + placed + ([stack.xy] if level > 1 else [])  # the bottom cube frees its own spot
+        avoid = [t.xy for t in loose + placed] + ([stack.xy] if level > 1 else [])  # bottom cube frees its spot
         dst = move_cube(skills, cube, avoid, rng)
         if dst is None:
+            skills.known = []
             return False
         placed.append(dst)
+    # Loose cubes keep their camera pose; the ones the reset put down are known exactly.
+    skills.known = [Target(k.description, None, k.xy, k.yaw, 1) for k in placed]
     skills.home()
     return True
 
@@ -212,6 +231,7 @@ def main() -> None:
         arm.check_shoulder()
         while saved < args.episodes:
             while not enough_cubes(skills, args.cubes):
+                skills.known = []  # the person moves cubes by hand now: only the camera knows where
                 print(f">>> Put exactly {args.cubes} cubes apart on the mat (inside the orange area), then press Enter:", flush=True)
                 input("> ")
             tried += 1

@@ -179,6 +179,7 @@ class Planner:
                 return self._look(), False
             if name == "pick":
                 t = self._target(int(args["cube"]), args.get("description", ""))
+                t.stack_height = self.obs.targets[int(args["cube"])].stack_height  # a known stack: its top
                 if not self._ask(f"pick cube {args['cube']} at {[round(v * 1000) for v in t.xy]} mm ({args.get('reason', '')})"):
                     return "The operator declined this action.", True
                 r = self.skills.pick(t)
