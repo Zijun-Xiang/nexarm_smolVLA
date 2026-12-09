@@ -80,7 +80,11 @@ def main() -> None:
     pre, post = make_pre_post_processors(policy.config, pretrained_path=args.policy)
     task = TASKS[args.cubes]
     # A policy trained on a dataset from add_targets.py also gets where to pick and where to place.
-    with_targets = policy.config.input_features["observation.state"].shape[0] == 11
+    # (The config keeps the base model's 6; the normalisation statistics show what it was trained on.)
+    from safetensors.torch import load_file
+
+    norm = next(Path(args.policy).glob("policy_preprocessor*normalizer*.safetensors"))
+    with_targets = load_file(str(norm))["observation.state.mean"].shape[0] == 11
     print(f"Policy {args.policy}: {task}  (executes {policy.config.n_action_steps} of {policy.config.chunk_size} steps per look)")
 
     top = Camera(find_camera_index(args.top))  # locked, as when route B recorded
