@@ -25,6 +25,7 @@ switch ($Mode) {
     { $_ -in "run", "dry", "collect" } {
         if (-not $env:ANTHROPIC_API_KEY) { $env:ANTHROPIC_API_KEY = [Environment]::GetEnvironmentVariable("ANTHROPIC_API_KEY", "User") }
         if (-not $env:ANTHROPIC_API_KEY) { throw "Set ANTHROPIC_API_KEY first (see docs\AGENT.md)." }
+        $env:PYTHONUNBUFFERED = "1"  # print at once, also when the window tees to a log
         $a = @((Join-Path $PSScriptRoot "agent_stack.py"), "--top", $top, "--effort", $Effort)
         if ($Mode -eq "dry") { $a += "--dry-run" } else { $a += @("--port", $FollowerPort) }
         if ($Auto) { $a += "--auto" }
