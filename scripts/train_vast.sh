@@ -14,6 +14,7 @@
 # (zijunxiang/smolvla_nexarm_stack, 20000 steps on the human demos); BASE=lerobot/smolvla_base
 # starts from the SO-100 pretraining instead. Normalisation uses the new dataset's statistics.
 set -euo pipefail
+[[ -x /venv/main/bin/python ]] && export PATH=/venv/main/bin:$PATH  # vast.ai images
 
 NAME=${NAME:-smolvla_nexarm_stack_mix}
 BASE=${BASE:-zijunxiang/smolvla_nexarm_stack}
@@ -40,7 +41,7 @@ fi
 python -c "import lerobot, sys; assert lerobot.__version__ == '0.7.0'" 2>/dev/null \
     || pip install -q "lerobot[smolvla,training]==0.7.0"
 python -c "import torch; print('torch', torch.__version__, 'cuda', torch.cuda.is_available()); assert torch.cuda.is_available()"
-HF_USER=$(hf auth whoami 2>/dev/null | sed -n 's/^user=//p; s/^user: *//p' | head -1)
+HF_USER=$(python -c "from huggingface_hub import whoami; print(whoami()['name'])" 2>/dev/null || true)
 [[ -n "$HF_USER" ]] || { echo "Not logged in to Hugging Face: run  hf auth login  first."; exit 1; }
 echo "Hugging Face user: $HF_USER"
 
