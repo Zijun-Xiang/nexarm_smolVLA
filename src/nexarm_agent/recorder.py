@@ -34,13 +34,14 @@ class EpisodeRecorder:
     def __init__(self, name: str, cameras: dict, task: str = DEFAULT_TASK, template: Path = TEMPLATE):
         from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
+        self.name = name
         self.root = ROOT / "data" / name
         self.cameras = cameras  # {"top": Camera, "wrist": Camera}
         self.task = task
         self.recording = False
         self.frames = 0
         if (self.root / "meta" / "info.json").exists():
-            self.ds = LeRobotDataset.resume(f"local/{name}", root=self.root, streaming_encoding=True, encoder_threads=2)
+            self._resume()
         else:
             features, fps, robot_type = _features_from(template)
             self.ds = LeRobotDataset.create(f"local/{name}", fps, features, root=self.root, robot_type=robot_type,
@@ -48,6 +49,12 @@ class EpisodeRecorder:
         missing = {k.split(".")[-1] for k in self.ds.meta.video_keys} - set(cameras)
         if missing:
             raise ValueError(f"The dataset needs cameras {sorted(missing)}")
+
+    def _resume(self) -> None:
+        from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+        self.ds = LeRobotDataset.resume(f"local/{self.name}", root=self.root, streaming_encoding=True,
+                                        encoder_threads=2)
 
     @property
     def episodes(self) -> int:
@@ -74,6 +81,11 @@ class EpisodeRecorder:
         self.recording = False
         if self.frames:
             self.ds.save_episode()
+            # Close the files after every episode and reopen for the next one. Parquet files only
+            # become readable when closed, so a window closed mid-run (no Ctrl+C) used to lose the
+            # whole dataset; now it loses at most the episode being recorded.
+            self.ds.finalize()
+            self._resume()
 
     def discard(self) -> None:
         self.recording = False
