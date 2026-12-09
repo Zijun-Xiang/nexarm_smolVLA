@@ -9,7 +9,7 @@ place y, place z (metres, arm base frame) of the pick-and-place the frame belong
 last release the last target stays. When the policy runs, the cube detector supplies the same
 five numbers (scripts/run_policy.py --targets).
 
-    python scripts/add_targets.py nexarm_stack_mix nexarm_stack_mix_xy [--repo-id user/name]
+    python experiments/02_mix_xy_full_finetune/add_targets.py nexarm_stack_mix nexarm_stack_mix_xy [--repo-id user/name]
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from nexarm_agent.calibration import SceneCalibration  # noqa: E402
 from nexarm_agent.kinematics import JOINTS, forward  # noqa: E402
