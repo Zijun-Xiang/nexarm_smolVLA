@@ -8,7 +8,7 @@ What changes against 01:
 | Trained | action expert | everything (vision encoder, language model, expert) |
 | State | 6 joints | 6 joints + pick x, y + place x, y, z |
 | Image augmentation | off | on |
-| Learning rate, batch | 1e-4, 64 | 5e-5, 32 |
+| Learning rate, batch, steps | 1e-4, 64, 20000 | 5e-5, 16, 40000 |
 
 Data: `zijunxiang/nexarm_stack_mix_xy`, made by `add_targets.py` from the same 100 episodes.
 The five extra numbers come from the arm's motion (where the gripper closes and opens). When the
