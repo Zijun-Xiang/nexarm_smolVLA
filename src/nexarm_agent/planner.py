@@ -49,7 +49,9 @@ the target: one blob where there were two, the colour of the placed cube on top.
 3. If something failed (missed grasp, cube fell off, cube knocked over), say what you think went \
 wrong and try again, at most 3 times per step. A cube that was pushed somewhere has a new position: \
 use the new look.
-4. When the task is done and checked in a picture, or it cannot be done, call finish.
+4. When the task is done and checked in a picture, or it cannot be done, call finish. If the last \
+picture leaves any doubt (a cube may have slipped off, the stack looks shorter or offset), report \
+success false: a wrong success is worse than a lost run.
 
 Be brief in your text: one or two sentences before each tool call."""
 

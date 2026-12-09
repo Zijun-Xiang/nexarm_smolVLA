@@ -61,6 +61,7 @@ class TrackingSkills(CodedSkills):
     """
 
     stack: Target | None = None
+    picks = 0  # picks in this episode: a clean run needs exactly one per moved cube
 
     def _on_stack(self, target: Target) -> bool:
         s = self.stack
@@ -92,6 +93,7 @@ class TrackingSkills(CodedSkills):
         if on:  # take the top cube of the stack
             s = self.stack
             target = Target(target.description, target.cube, s.xy, s.yaw, s.stack_height)
+        self.picks += 1
         r = super().pick(target)
         if r.ok and on:
             left = self.stack.stack_height - 1
@@ -213,6 +215,7 @@ def main() -> None:
             tried += 1
             print(f"\n=== episode {tried} (saved {saved}/{args.episodes}) ===")
             skills.stack = None
+            skills.picks = 0
             t0 = time.time()
             rec.start()
             planner = Planner(skills, PLANNER_TASKS[args.cubes], confirm=False, effort=args.effort)
@@ -222,8 +225,13 @@ def main() -> None:
                     skills.home()  # the demos end parked too
             except Exception as e:  # noqa: BLE001
                 result = {"success": False, "summary": f"{type(e).__name__}: {e}"}
-            ok = (bool(result.get("success")) and not skills.holding
+            # Only clean runs become demonstrations: one pick per moved cube. A retry means a cube
+            # slipped or was knocked, and then the camera cannot tell for sure how the tower ended.
+            clean = skills.picks == args.cubes - 1
+            ok = (bool(result.get("success")) and not skills.holding and clean
                   and skills.stack is not None and skills.stack.stack_height == args.cubes)
+            if result.get("success") and not clean:
+                result["summary"] = f"(not clean: {skills.picks} picks) " + result.get("summary", "")
             if ok:
                 rec.save()
                 saved += 1
