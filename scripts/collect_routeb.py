@@ -171,7 +171,9 @@ def enough_cubes(skills: CodedSkills, n: int) -> bool:
     obs = skills.observe()
     ok = len(obs.cubes) == n and all(skills.reachable(t) for t in obs.targets.values())
     if not ok:
-        print(f"    the camera sees {len(obs.cubes)} cubes: {[c.color for c in obs.cubes]}")
+        out = Path(__file__).resolve().parents[1] / "outputs" / "cube_check.jpg"
+        cv2.imwrite(str(out), obs.annotated)
+        print(f"    the camera sees {len(obs.cubes)} cubes: {[c.color for c in obs.cubes]} (picture: {out})")
     return ok
 
 
