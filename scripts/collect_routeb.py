@@ -30,6 +30,7 @@ from nexarm_agent.recorder import EpisodeRecorder  # noqa: E402
 from nexarm_agent.session import confirm_at_desk, load_calibration  # noqa: E402
 from nexarm_agent.skills import CodedSkills, SkillResult, Target  # noqa: E402
 from nexarm_agent.calibration import DEFAULT_PATH  # noqa: E402
+from nexarm_agent.kinematics import Unreachable, inverse  # noqa: E402
 
 PLANNER_TASKS = {
     2: "Stack two cubes: pick up one cube and put it on top of another cube.",
@@ -44,9 +45,13 @@ DATASET_TASKS = {
     4: "Stack the four cubes on top of each other.",
 }
 DATASET_NAMES = {2: "nexarm_stack_routeb", 3: "nexarm_stack3_routeb", 4: "nexarm_stack4_routeb"}
-# Where reset puts cubes (arm frame, metres): the part of the mat the calibration covered.
-SPOT_X = (0.14, 0.25)
-SPOT_Y = (0.03, 0.14)
+# Where reset puts cubes (arm frame, metres): the mat inside the work area that the arm reaches,
+# also with a four-cube tower on top. The reset knows exactly where it put each cube, so the camera
+# only has to find them roughly, also where the calibration spots did not go.
+SPOT_X = (0.10, 0.30)
+SPOT_Y = (0.035, 0.25)
+EDGE_PX = 12  # keep this far inside the work area outline (pixels)
+TOWER = 4  # cubes a spot must have room for above it
 MIN_GAP = 0.07  # centre to centre, so the fingers never touch the other cube
 MIN_SPOT_GAP = 0.045  # never closer than this (a 25 mm cube plus room for a finger on each side)
 SAME_SPOT = 0.035  # a detection this close to a cube the arm put down is that cube (or stack)
@@ -125,6 +130,18 @@ class TrackingSkills(CodedSkills):
         return r
 
 
+def tower_fits(skills: CodedSkills, xy) -> bool:
+    """Reachable on the mat and at the top of a TOWER-cube stack, with room to approach from above."""
+    try:
+        for level in (0, TOWER - 1):
+            z = skills.cal.grasp_z(*xy) + level * skills.cal.cube_size
+            inverse(xy[0], xy[1], z, geo=skills.cal.geo)
+            inverse(xy[0], xy[1], z + 0.07, geo=skills.cal.geo)
+        return True
+    except Unreachable:
+        return False
+
+
 def free_spot(skills: CodedSkills, avoid: list, rng: np.random.Generator) -> tuple[float, float]:
     poly = np.float32(skills.cal.workspace) if skills.cal.workspace else None
     best, best_gap = None, 0.0
@@ -134,9 +151,10 @@ def free_spot(skills: CodedSkills, avoid: list, rng: np.random.Generator) -> tup
         room = min((float(np.hypot(xy[0] - a[0], xy[1] - a[1])) for a in avoid), default=1.0)
         if room < gap and room <= best_gap:
             continue
-        if poly is not None and cv2.pointPolygonTest(poly, tuple(map(float, skills.cal.xy_to_pixel(*xy))), False) < 0:
+        if poly is not None and cv2.pointPolygonTest(
+                poly, tuple(map(float, skills.cal.xy_to_pixel(*xy))), True) < EDGE_PX:
             continue
-        if not skills.reachable(Target("spot", xy=xy)):
+        if not tower_fits(skills, xy):
             continue
         if room >= gap:
             return xy
