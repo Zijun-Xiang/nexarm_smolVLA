@@ -8,5 +8,5 @@ NAME=smolvla_nexarm_stack_mix_xy \
 DATASET=zijunxiang/nexarm_stack_mix_xy \
 BASE=lerobot/smolvla_base \
 STEPS=${STEPS:-20000} BATCH=${BATCH:-32} \
-EXTRA="--policy.freeze_vision_encoder=false --policy.train_expert_only=false --policy.optimizer_lr=5e-5 --dataset.image_transforms.enable=true" \
+EXTRA="${EXTRA:-} --policy.freeze_vision_encoder=false --policy.train_expert_only=false --policy.optimizer_lr=5e-5 --dataset.image_transforms.enable=true" \
 bash "$script" "$@"
