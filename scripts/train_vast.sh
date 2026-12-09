@@ -23,6 +23,9 @@ STEPS=${STEPS:-20000}
 BATCH=${BATCH:-64}
 SAVE_FREQ=${SAVE_FREQ:-5000}
 WORKERS=${WORKERS:-8}
+# More lerobot-train options, e.g. full fine-tuning with image augmentation:
+#   EXTRA="--policy.freeze_vision_encoder=false --policy.train_expert_only=false --policy.optimizer_lr=5e-5 --dataset.image_transforms.enable=true"
+EXTRA=${EXTRA:-}
 ROOT=${ROOT:-/workspace}
 OUT=$ROOT/outputs/$NAME
 LOG=$ROOT/train.log
@@ -67,6 +70,6 @@ else
         --num_workers="$WORKERS" \
         --save_freq="$SAVE_FREQ" \
         --log_freq=100 \
-        --save_checkpoint_to_hub=true
+        --save_checkpoint_to_hub=true $EXTRA
 fi
 echo "== $(date) done. Model: https://huggingface.co/$HF_USER/$NAME"

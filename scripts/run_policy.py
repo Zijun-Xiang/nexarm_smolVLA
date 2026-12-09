@@ -25,16 +25,38 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from nexarm_agent.arm import FPS, GRIPPER_OPEN, Arm  # noqa: E402
 from nexarm_agent.kinematics import JOINT_LIMITS, JOINTS  # noqa: E402
-from nexarm_agent.perception import Camera, find_camera_index  # noqa: E402
+from nexarm_agent.calibration import SceneCalibration  # noqa: E402
+from nexarm_agent.perception import Camera, DetectParams, detect_cubes, find_camera_index  # noqa: E402
 from nexarm_agent.session import confirm_at_desk  # noqa: E402
 
 TASKS = {2: "Stack the cubes on top of each other.", 3: "Stack the three cubes on top of each other."}
+RELEASE_Z, CUBE = 0.003, 0.027  # height of the grasp point when a cube is let go on level n: z + n * cube
 RENAME = {"top": "observation.images.camera1", "wrist": "observation.images.camera2"}
 
 
 def image(cam: Camera) -> torch.Tensor:
     rgb = cv2.cvtColor(cam.current(), cv2.COLOR_BGR2RGB)
     return torch.from_numpy(rgb).permute(2, 0, 1).float().div(255.0).unsqueeze(0)
+
+
+def plan_targets(top: Camera, cubes: int) -> list[tuple[float, ...]]:
+    """(pick x, pick y, place x, place y, place z) for each pick-and-place, from the cube detector.
+
+    The same numbers add_targets.py derives from the arm's motion in the training data. The first
+    cube found is the base; the others go on it in turn.
+    """
+    cal = SceneCalibration.load()
+    params = DetectParams(workspace=[tuple(p) for p in cal.workspace]) if cal.workspace else DetectParams()
+    found = detect_cubes(top.latest(settle=0.3), params)
+    if len(found) != cubes:
+        raise SystemExit(f"The camera sees {len(found)} cubes, not {cubes}. Put them apart inside the work area.")
+    xy = [cal.pixel_to_xy(c.u, c.v) for c in found]
+    base = xy[0]
+    steps = [(x, y, base[0], base[1], RELEASE_Z + CUBE * level) for level, (x, y) in enumerate(xy[1:], start=1)]
+    for c, p in zip(found, xy):
+        print(f"  {c.color} cube at ({p[0]:.3f}, {p[1]:.3f})" + ("  <- base" if p is base else ""))
+    print(f"Step 1: {np.round(steps[0], 3)}")
+    return steps
 
 
 def main() -> None:
@@ -57,6 +79,8 @@ def main() -> None:
         policy.config.n_action_steps = args.action_steps
     pre, post = make_pre_post_processors(policy.config, pretrained_path=args.policy)
     task = TASKS[args.cubes]
+    # A policy trained on a dataset from add_targets.py also gets where to pick and where to place.
+    with_targets = policy.config.input_features["observation.state"].shape[0] == 11
     print(f"Policy {args.policy}: {task}  (executes {policy.config.n_action_steps} of {policy.config.chunk_size} steps per look)")
 
     top = Camera(find_camera_index(args.top))  # locked, as when route B recorded
@@ -79,6 +103,8 @@ def main() -> None:
         arm.park()
         arm.set_gripper(GRIPPER_OPEN)
         policy.reset()
+        steps = plan_targets(top, args.cubes) if with_targets else []
+        step = held = 0
         if rec:
             rec.start()
         t_end = time.time() + args.seconds
@@ -86,8 +112,9 @@ def main() -> None:
         while time.time() < t_end:
             t0 = time.perf_counter()
             state = arm.read()
+            numbers = [state[j] for j in JOINTS] + (list(steps[step]) if with_targets else [])
             batch = {
-                "observation.state": torch.tensor([[state[j] for j in JOINTS]], dtype=torch.float32),
+                "observation.state": torch.tensor([numbers], dtype=torch.float32),
                 **{RENAME[k]: image(c) for k, c in cams.items()},
                 "task": [task],
             }
@@ -96,6 +123,14 @@ def main() -> None:
             a = action[0].float().cpu().numpy()
             target = {j: float(np.clip(a[i], *JOINT_LIMITS[j])) for i, j in enumerate(JOINTS)}
             arm._tick(target)
+            if with_targets:  # the cube was let go: the next pick-and-place becomes the target
+                if target["gripper"] < 65:
+                    held += 1
+                else:
+                    if held >= 15 and step < len(steps) - 1:
+                        step += 1
+                        print(f"Step {step + 1}: {np.round(steps[step], 3)}")
+                    held = 0
             if time.perf_counter() - t0 > 2 / FPS:
                 slow += 1
         print(f"Done ({slow} slow ticks: the policy thinking).")
