@@ -9,13 +9,16 @@
 # Checkpoints go to /workspace/outputs/<name>, and each one is also pushed to the private Hugging
 # Face repo <user>/<name>, so a destroyed instance loses little.
 #
-# Same recipe as the first fine-tune (docs/PLAN.md stage 8): start from lerobot/smolvla_base,
-# top camera -> camera1, wrist -> camera2, third camera empty.
+# Same recipe as the first fine-tune (docs/PLAN.md stage 8): top camera -> camera1, wrist ->
+# camera2, third camera empty. By default it continues from that first fine-tune
+# (zijunxiang/smolvla_nexarm_stack, 20000 steps on the human demos); BASE=lerobot/smolvla_base
+# starts from the SO-100 pretraining instead. Normalisation uses the new dataset's statistics.
 set -euo pipefail
 
 NAME=${NAME:-smolvla_nexarm_stack_mix}
+BASE=${BASE:-zijunxiang/smolvla_nexarm_stack}
 DATASET=${DATASET:-zijunxiang/nexarm_stack_mix}
-STEPS=${STEPS:-30000}
+STEPS=${STEPS:-20000}
 BATCH=${BATCH:-64}
 SAVE_FREQ=${SAVE_FREQ:-5000}
 WORKERS=${WORKERS:-8}
@@ -46,10 +49,10 @@ if [[ -f "$OUT/checkpoints/last/pretrained_model/train_config.json" ]]; then
     echo "== $(date) resuming $NAME"
     lerobot-train --config_path="$OUT/checkpoints/last/pretrained_model/train_config.json" --resume=true
 else
-    echo "== $(date) training $NAME on $DATASET: $STEPS steps, batch $BATCH"
+    echo "== $(date) training $NAME from $BASE on $DATASET: $STEPS steps, batch $BATCH"
     lerobot-train \
         --dataset.repo_id="$DATASET" \
-        --policy.path=lerobot/smolvla_base \
+        --policy.path="$BASE" \
         --policy.empty_cameras=1 \
         --rename_map="$RENAME" \
         --policy.device=cuda \
